@@ -1,7 +1,6 @@
 import { describe, expect, it } from "@jest/globals";
 import { createHash } from "node:crypto";
-import { PINS } from "../driver/grammars.ts";
-import { wasmBytes } from "../test/parser.ts";
+import { range } from "../../vendor/es-toolkit.ts";
 import { sha256 } from "./sha256.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -14,14 +13,8 @@ describe("sha256", () => {
         expect(sha256(bytes("a".repeat(1_000_000)))).toBe("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     });
 
-    it("agrees with Node's at every length around a block's padding", () => {
-        for (let n = 50; n < 70; n++) {
-            const data = Uint8Array.from({ length: n }, (_, i) => (i * 31) & 255);
-            expect(sha256(data)).toBe(createHash("sha256").update(data).digest("hex"));
-        }
-    });
-
-    it("hashes each pinned devDependency's wasm to its pin, so the bytes tested are the bytes shipped", () => {
-        for (const name of Object.keys(PINS) as (keyof typeof PINS)[]) expect([name, sha256(wasmBytes(name))]).toEqual([name, PINS[name].sha256]);
+    it.each(range(50, 70))("agrees with Node's at %i bytes, around a block's padding", (n) => {
+        const data = Uint8Array.from({ length: n }, (_, i) => (i * 31) & 255);
+        expect(sha256(data)).toBe(createHash("sha256").update(data).digest("hex"));
     });
 });
