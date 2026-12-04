@@ -1,68 +1,53 @@
 /**
- * The contract between PR Blackboard's core and its languages. Each language
- * is a pack: a folder in `src/lib/langs/` whose `index.ts` exports a
- * `LanguagePack`, plain data that says how its files look, and, once its
- * links are proven, whose `linker.ts` exports a `Linker`, how the parser
- * worker reads them into units and references.
- *
- * `index.ts` lists every pack (`PACKS`) and `linkers.ts` every linker
- * (`LINKERS`). The core reads languages through these two lists and this
- * file, and imports no language itself. A pack reaches the driver and the
- * parser worker alike, so it holds no parser code; a linker reaches the
- * parser worker only (`scripts/check.ts` fails otherwise).
+ * The contract with each language: its `index.ts` exports a `LanguagePack`, its `linker.ts` a `Linker`. A pack reaches
+ * the driver too, so it holds no parser code; a linker reaches the worker alone.
  */
 
-import type { GFile, LangRules } from "../anyfacts.ts";
-import type { ModuleContext, Resolver } from "../anylink.ts";
-import type { PrInfo } from "../github.ts";
-import type { Flat } from "../syntax.ts";
+import type { RulesFile, RulesSite, RuleTable } from "./rule-table.ts";
+import type { PrRef } from "../github/pr-ref.ts";
+import type { Flat, ParseInput } from "./syntax.ts";
 
 export type LanguagePack = {
-    /** Short and stable, as reviews store it (`ReviewFile.lang`): the language's usual extension, `py`, `rs`, `rb`. */
+    /** Stable, since reviews store it (`ReviewFile.lang`): the usual extension, `py`, `rs`. */
     id: string;
-    /** What the reader is told: `Python`, in "Downloading the Python parser". */
     name: string;
-    /** File extensions, lowercase, without the dot. */
+    /** Lowercase, without the dot. */
     extensions: readonly string[];
     /** Whole file names, without folders: `/^Dockerfile$/i`. */
     names?: RegExp;
-    /** Names a Markdown code fence gives it by besides its extensions: `python`, `golang`. */
+    /** Markdown fence names beside its extensions: `python`, `golang`. */
     fences?: readonly string[];
-    /** The tree-sitter grammars that parse its files, each pinned; with none, its files get cards from `lines` and no links. */
+    /** With none, its files get cards from `lines` and no links. */
     grammars?: readonly Grammar[];
-    /** How its code is coloured; `false` shows it as plain text. Without it, strings, numbers, calls and type names are coloured. */
+    /** `false` shows plain text. Without it, strings, numbers, calls and type names are coloured. */
     highlight?: Highlight | false;
-    /** Cards by line patterns, for its files no parser reads. */
     lines?: Lines;
-    /** Test files by name, beside the folders (`tests/`) and suffixes (`.test.ts`) every language shares: `_test.go`. */
+    /** Test file names beside the folders (`tests/`) and suffixes (`.test.ts`) every language shares: `_test.go`. */
     tests?: readonly RegExp[];
-    /** The test cases a test file's changed lines add or remove, by name. */
     cases?: CaseRule;
-    /** How a card joins a member's type to its name. */
     naming?: Naming;
 };
 
-/** A tree-sitter grammar, downloaded from jsDelivr at a pinned version and checked against its SHA-256 before it runs. */
-export type Grammar = {
-    /** What the parser worker asks the driver for, and what kv-storage keeps it as (`wasm:<name>`). */
+/** Downloaded from jsDelivr and checked against `sha256` before it runs. */
+type Grammar = {
+    /** Also its kv-storage key (`wasm:<name>`). */
     name: string;
-    /** The extensions it parses, among its pack's. */
+    /** A subset of its pack's. */
     extensions: readonly string[];
-    /** The npm package and exact version that hold the wasm file, as jsDelivr serves it. */
+    /** The npm package and exact version that hold the wasm file. */
     package: string;
     version: string;
-    /** The wasm file's path in the package. */
     file: string;
-    /** The wasm file's SHA-256, in hex. */
+    /** In hex. */
     sha256: string;
-    /** Its linker names a method's card with its type (`Server.Start()`): the card's header fits the whole name, and one too narrow drops the type, never the method. */
+    /** Its linker names a method's card with its type (`Server.Start()`); a header too narrow drops the type, never the method. */
     typedMethods?: true;
 };
 
 export type Highlight = {
-    /** Keywords, separated by spaces. */
+    /** Separated by spaces. */
     keywords?: string;
-    /** What starts a line comment: `//`, `#`, `--`. */
+    /** What opens a line comment: `//`, `#`, `--`. */
     comment?: string;
     /** Whether `/*` opens a block comment. */
     blocks?: true;
@@ -72,10 +57,8 @@ export type Highlight = {
     strings?: string;
 };
 
-/** The kinds of declaration a card can stand for. */
 export type UnitKind = "function" | "method" | "class" | "type" | "value" | "namespace";
 
-/** A line pattern: a declaration's first line, by its shape. */
 export type LinePattern = {
     re: RegExp;
     kind: UnitKind;
@@ -83,17 +66,15 @@ export type LinePattern = {
     group?: number;
     /** The group naming the type a method belongs to: Go's receiver. */
     owner?: number;
-    /** It holds members: a class, an impl block. */
-    container?: boolean;
+    container?: true;
     /** Only a direct member of a container: a method. */
-    inClassOnly?: boolean;
+    inClassOnly?: true;
     /** Only at column 0: a module-level value. */
-    topOnly?: boolean;
+    topOnly?: true;
     /** A class field typed as a function across lines (`fetch: (`): only counts when the closing line opens a body. */
-    arrowField?: boolean;
+    arrowField?: true;
 };
 
-/** How the line patterns (`symbols.ts`) read a language. */
 export type Lines = {
     /** Tried in order on each line; the first that matches declares. */
     patterns?: readonly LinePattern[];
@@ -106,10 +87,8 @@ export type Lines = {
 };
 
 /**
- * A test case a changed line names: its name, and whether it groups other
- * cases (`describe`). `null`: the line is a case of the language's but names
- * none; `undefined`: it is none of the language's. Every pack's rule is tried
- * on every test file's lines, in `PACKS` order, the first answer winning.
+ * The test case a changed line names, `group` for one holding others (`describe`). `null`: a case of the language's
+ * that names none; `undefined`: none of its. Every pack's rule is tried on every test file, in `PACKS` order.
  */
 export type CaseRule = (line: string, next: string | undefined) => { name: string; group: boolean } | null | undefined;
 
@@ -120,9 +99,8 @@ export type Naming = {
     container?: string;
 };
 
-/** A declaration a card can stand for. */
 export type Unit = {
-    /** `path:nameLine`, the id of the card that stands for it. */
+    /** Unique in its file: `path:nameLine`; two on one line take their names, then a count (`uniqueId`). */
     id: string;
     path: string;
     name: string;
@@ -138,75 +116,77 @@ export type Unit = {
     /** First line of the comments attached above it. */
     docLine: number;
     nameStart: number;
-    /** The id of the unit it is a member of. */
+    /** The id, not the name, of the unit it is a member of. */
     parent?: string;
-    /** The declaration node. */
     node: number;
-    /** The function, class or object node the unit's value is, when it has one. */
+    /** The function, class or object node that is its value; -1 when none. */
     valueNode: number;
 };
 
 /** How a reference refers: `call` reads as calls, `import` and `export` as imports, any other as uses. */
 export type RefKind = "call" | "value" | "type" | "write" | "jsx" | "import" | "export" | "extends";
 
-/** A reference that resolved: where it is, how it refers, and the units it names; `alt`, the one whose card stands for them where they have none (a constructor's class). */
+/** `new Foo()` uses the type and calls its constructor; `alt` is the class's card, standing in where the constructor has none. */
+export type Named = { ref: RefKind; units: Unit[]; alt?: Unit }[];
+
+export const named = (unit: Unit | null | undefined, ref: RefKind, alt?: Unit): Named => (unit ? [{ ref, units: [unit], ...(alt && alt !== unit ? { alt } : {}) }] : []);
+
+/** `known`: the files parsed; `paths`: every path read, parsed or not; `exists`: undefined for a path never asked. */
+export type ModuleContext = { known: Iterable<string>; text: (path: string) => string | undefined; exists: (path: string) => boolean | undefined; paths: Iterable<string> };
+
+/** `level` counts a relative import's dots. */
+export type ModuleFiles = (from: string, spec: string, level: number, ctx: ModuleContext) => string[];
+
+/** Files the read tier tries in order until one answers, once one of `first` has answered. */
+export type ModuleTry = { first?: readonly string[]; files: readonly string[] };
+
+/** Given every rule-table file at once, what each site names. */
+export type Resolver = { program: (files: readonly RulesFile[], ctx: ModuleContext) => (f: RulesFile, s: RulesSite) => Named };
+
 export type Ref = { path: string; start: number; line: number; ref: RefKind; units: Unit[]; alt?: Unit };
 
-/** What the core reads of a parsed file, whichever linker read it; `labels`, the card name of each unit that has its own, by unit id. */
-export type Facts = { path: string; flat: Flat; units: Unit[]; labels?: ReadonlyMap<string, string> };
+/** `cardNames`: by unit id, for the units that have their own. */
+export type Facts = { kind: Linker["kind"]; path: string; flat: Flat; units: Unit[]; cardNames?: ReadonlyMap<string, string> };
 
-/** The grammar a file is parsed with, and the text the parser reads in its place, of the same length. */
-export type Reading = { grammar: string; text: string };
-
-/** How the parser worker reads a language's files into units and references. */
 export type Linker = RulesLinker | OwnLinker;
 
 type LinkerBase = {
-    /** The packs whose files it reads, which it links together. */
     packs: readonly LanguagePack[];
     /** The text the parser reads in place of a file's, the same length, for a gap in a grammar: TypeScript's call signatures. */
     prepare?: (grammar: string, text: string) => string;
     /**
-     * Files of its packs, by extension, whose code sits in blocks of another
-     * format: Vue's and Svelte's `<script>`. `read` gives the grammar that
-     * parses one and the text it parses, the file's own length with
-     * everything outside its blocks blank; null when its blocks can't be read
-     * cleanly, so the file gets line-pattern cards.
+     * Files whose code sits in blocks (Vue's and Svelte's `<script>`): `input` gives the text to parse, the file's length
+     * with all outside its blocks blank; null when its blocks can't be read cleanly, so the file gets line-pattern cards.
      */
-    blocks?: { extensions: readonly string[]; read: (path: string, text: string) => Reading | null };
+    blocks?: { extensions: readonly string[]; input: (path: string, text: string) => ParseInput | null };
     /** Whether a node at a file's top level imports: a file card whose changed lines all sit in such nodes says `imports`. */
     isImport?: (t: Flat, node: number) => boolean;
     /** Names resolve only inside their own file (Rust, whose crate `mod` tree isn't read): a test file of its own links nothing, so isn't read. */
     local?: true;
 };
 
-/**
- * A language the shared linker reads through a rule table: the file index
- * (`anyfacts.ts`) and the resolver (`anylink.ts`) know no language, the
- * table says how this one reads. Every such language is linked in one pass.
- */
+/** Indexed by `rule-table.ts` and resolved by `rule-resolution.ts`; every such language is linked in one pass. */
 export type RulesLinker = LinkerBase & {
     kind: "rules";
     /** The units query: its `definition.*` captures are the declarations a card can stand for. The grammar's own `tags.scm`, or a query of the pack's own where its package ships none. */
     units: string;
-    rules: LangRules;
+    rules: RuleTable;
     resolver: Resolver;
     /** Files read beside a changed file, the first that answers in each list: `go.mod` above a Go file. */
     configFiles?: (path: string) => string[][];
+    /** The files a module may be read from, which the read tier tries for each import of a changed file (Python's, Go's); else the language says what it wants itself. */
+    moduleFiles?: ModuleFiles;
+    /** What the read tier tries for a module in place of every file `moduleFiles` may give: Python's roots, each tried deeper only where it holds the first name. */
+    moduleTries?: (from: string, spec: string, level: number, ctx: ModuleContext) => ModuleTry[];
     /** Whether a module's file is a package, whose imported names may be its submodules: Python's `__init__.py`. */
     isPackage?: (path: string) => boolean;
     /** Files that make a folder a package, nearest first, read until one is missing: the `__init__.py` above a Python file. */
     packageMarkers?: (path: string) => string[];
-    /**
-     * The files the language's names need, given the files of it read and
-     * what the reads found so far (Java's imports, its package's types and
-     * supertypes): asked again after each round of reads, until no path is
-     * new or `READ.imports` is spent. `changed`: whether the PR changes a file.
-     */
-    wants?: (files: readonly GFile[], ctx: ModuleContext, changed: (path: string) => boolean) => string[];
+    /** The files its names need (Java's imports, package types and supertypes): asked again after each round of reads until no path is new or `READ.imports` is spent. */
+    wants?: (files: readonly RulesFile[], ctx: ModuleContext, changed: (path: string) => boolean) => string[];
 };
 
-/** A language with a linker of its own (JavaScript and TypeScript): it indexes, follows and links its files itself. Its hooks take the facts its `index` made. */
+/** JavaScript and TypeScript: it indexes, follows and links its files itself. Its hooks take the facts its `index` made. */
 export type OwnLinker = LinkerBase & {
     kind: "own";
     /** A parsed file's facts; null when its tree can't be trusted after all (a component whose statements cross its blocks). */
@@ -226,5 +206,5 @@ export type OwnSession = {
     /** The files a changed file imports, one answer per import: `first` gives the first of some candidates that exists, asking for them in order. */
     imports(f: Facts, first: (candidates: readonly string[]) => Promise<string | null>): Promise<string | null>[];
     /** Every reference in its files that names a unit, files in reading order; `exists`, whether a path is there as far as the reads went (undefined when never asked). */
-    link(files: readonly Facts[], pr: PrInfo, changed: ReadonlySet<string>, exists?: (path: string) => boolean | undefined): Ref[];
+    link(files: readonly Facts[], pr: PrRef, changed: ReadonlySet<string>, exists: (path: string) => boolean | undefined): Ref[];
 };
