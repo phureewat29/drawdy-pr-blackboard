@@ -1,42 +1,32 @@
 import { describe, expect, it } from "@jest/globals";
-import { testParse } from "../../../test/parser.ts";
-import { isGeneric, type GFile } from "../../anyfacts.ts";
-import { resolveAny } from "../../anylink.ts";
-import { rulesOf } from "../../linking.ts";
+import { index, parse, resolve, units, type Files } from "../../../test/rules.ts";
 import { phpWants } from "./wants.ts";
 
 const COMPOSER = JSON.stringify({ autoload: { "psr-4": { "App\\": "src/" } }, "autoload-dev": { "psr-4": { "App\\Tests\\": "tests/" } } });
 
-const parse = async (files: Record<string, string>): Promise<GFile[]> => {
-    const parsed: GFile[] = [];
-    for (const [path, text] of Object.entries(files)) {
-        const f = path.endsWith(".php") ? await testParse(path, text) : null;
-        if (f && isGeneric(f)) parsed.push(f);
-    }
-    return parsed;
+const PHP_FILES = (path: string) => path.endsWith(".php");
+
+/** As `path:line ref card`; the files given and the root composer.json are all there is, any other path a 404. */
+const links = async (files: Files, composer = COMPOSER): Promise<string[]> => {
+    const all: Files = { "composer.json": composer, ...files };
+    return (await resolve(all, { only: PHP_FILES, exists: (path) => path in all })).map((l) => `${l.path}:${l.line} ${l.ref} ${l.card}${l.alt ? ` (${l.alt})` : ""}`);
 };
 
-/** Every reference that resolves, as `path:line ref card`: the files given (and the root composer.json) are all there is, any other path a 404. */
-const links = async (files: Record<string, string>, composer = COMPOSER): Promise<string[]> => {
-    const all: Record<string, string> = { "composer.json": composer, ...files };
-    const parsed = await parse(all);
-    const labels = new Map(parsed.flatMap((f) => [...f.labels]));
-    return resolveAny(parsed, (f) => rulesOf(f.path)!.resolver, (path) => all[path], (path) => path in all).flatMap((r) => r.units.map((u) => `${r.path}:${r.line} ${r.ref} ${labels.get(u.id)}${r.alt ? ` (${labels.get(r.alt.id)})` : ""}`));
-};
-
-/** The calls among them. */
-const calls = async (files: Record<string, string>, composer?: string): Promise<string[]> => (await links(files, composer)).filter((l) => l.includes(" call "));
+const calls = async (files: Files, composer?: string): Promise<string[]> => (await links(files, composer)).filter((l) => l.includes(" call "));
 
 const php = (ns: string, body: string) => `<?php\nnamespace ${ns};\n\n${body}\n`;
 
 const B = php("App", "class B\n{\n    private function secret(): void {}\n    protected function prot(): void {}\n    public function pub(): self { return $this; }\n}");
 
+const RULES = {
+    "src/Rule.php": php("App", "class Rule\n{\n    public function literals(): array { return []; }\n    public function hash(): string { return ''; }\n}"),
+    "src/Multi.php": php("App", "class Multi extends Rule\n{\n    public function literals(): array { return [1]; }\n}"),
+};
+
 describe("PHP's units", () => {
     it("are the classes, interfaces, traits and enums a file or a namespace holds, their methods named with them, and functions", async () => {
-        const [f] = await parse({
-            "src/a.php": "<?php\nnamespace App;\n\n/** A. */\n#[Attr]\nfinal class A\n{\n    public function run(): void\n    {\n        $x = new class { public function inner() {} };\n        function local() {}\n    }\n}\ninterface I { public function i(); }\ntrait T { public function t() {} }\nenum E: string { case X = 'x'; public function e() {} }\nif (!function_exists('helper')) {\n    function helper() {}\n}\n$f = function () { class Hidden {} };\n",
-        });
-        expect(f.units.map((u) => `${f.labels.get(u.id)} ${u.docLine}-${u.endLine}`)).toEqual(["class A 4-13", "A::run() 8-12", "interface I 14-14", "I::i() 14-14", "trait T 15-15", "T::t() 15-15", "enum E 16-16", "E::e() 16-16", "helper() 18-18"]);
+        const f = await index("src/a.php", "<?php\nnamespace App;\n\n/** A. */\n#[Attr]\nfinal class A\n{\n    public function run(): void\n    {\n        $x = new class { public function inner() {} };\n        function local() {}\n    }\n}\ninterface I { public function i(); }\ntrait T { public function t() {} }\nenum E: string { case X = 'x'; public function e() {} }\nif (!function_exists('helper')) {\n    function helper() {}\n}\n$f = function () { class Hidden {} };\n");
+        expect(units(f)).toEqual(["class A 4-13", "A::run() 8-12", "interface I 14-14", "I::i() 14-14", "trait T 15-15", "T::t() 15-15", "enum E 16-16", "E::e() 16-16", "helper() 18-18"]);
     });
 });
 
@@ -72,6 +62,21 @@ describe("PHP's class names", () => {
             composer
         );
         expect(found.filter((l) => l.startsWith("src/App.php"))).toEqual(["src/App.php:9 type class Collection", "src/App.php:9 type class Str", "src/App.php:4 import class Collection", "src/App.php:5 import class Str"]);
+    });
+
+    it.each([
+        ["isn't JSON", "{ not json", false],
+        ["is null", "null", false],
+        ["holds no PSR-4 map", JSON.stringify({ autoload: { "psr-4": ["src/"] }, "autoload-dev": "src/" }), false],
+        ["holds an odd section beside a good one", JSON.stringify({ autoload: "src/", "autoload-dev": { "psr-4": { "App\\": "src/" } } }), true],
+        ["holds an odd PSR-4 map beside a good one", JSON.stringify({ autoload: { "psr-4": "src/" }, "autoload-dev": { "psr-4": { "App\\": "src/" } } }), true],
+        ["holds an odd entry beside a good one", JSON.stringify({ autoload: { "psr-4": { "Lib\\": 5, "App\\": "src/" } } }), true],
+        ["holds odd folders beside a good one", JSON.stringify({ autoload: { "psr-4": { "App\\": [3, "/src/", "../src/", "./src"] } } }), true],
+        ["holds odd folders only", JSON.stringify({ autoload: { "psr-4": { "App\\": [3, "/src/", "src/../"] } } }), false],
+        ["maps a prefix without its trailing backslash", JSON.stringify({ autoload: { "psr-4": { App: "src/" } } }), false],
+    ])("take what composer.json maps where it %s, an odd section, map, entry or folder dropping itself only", async (_, composer, mapped) => {
+        const found = await links({ "src/B.php": B, "src/A.php": php("App", "class A\n{\n    public function go(B $b): void { $b->pub(); }\n}") }, composer);
+        expect(found).toEqual(mapped ? ["src/A.php:6 type class B", "src/A.php:6 call B::pub()"] : []);
     });
 
     it("name nothing for a class no prefix maps (a Composer package's), a class a file declares in a block or twice, or one two files read declare", async () => {
@@ -170,14 +175,9 @@ describe("PHP's method calls", () => {
 });
 
 describe("PHP's class tests", () => {
-    const rules = {
-        "src/Rule.php": php("App", "class Rule\n{\n    public function literals(): array { return []; }\n    public function hash(): string { return ''; }\n}"),
-        "src/Multi.php": php("App", "class Multi extends Rule\n{\n    public function literals(): array { return [1]; }\n}"),
-    };
-
     it("leave a call whose receiver a test may narrow to a class that reaches another method, in the receiver's function", async () => {
         const found = await calls({
-            ...rules,
+            ...RULES,
             "src/A.php": php("App", "class A\n{\n    public function go(Rule $r, Rule $s): void\n    {\n        if ($r instanceof Multi) {\n            $r->literals();\n        }\n        $r->hash();\n        $s->literals();\n        is_a($s, Multi::class);\n    }\n\n    public function other(Rule $r): void { $r->literals(); }\n}"),
         });
         expect(found).toEqual(["src/A.php:11 call Rule::hash()", "src/A.php:16 call Rule::literals()"]);
@@ -191,7 +191,7 @@ describe("PHP's class tests", () => {
 
     it("count a call given a class and the receiver as a test of it: `assertInstanceOf()`, webmozart's `isInstanceOf()`, a class written as a string or held in a variable", async () => {
         const found = await calls({
-            ...rules,
+            ...RULES,
             ...asserts,
             "tests/ATest.php": php(
                 "App\\Tests",
@@ -226,7 +226,7 @@ class ATest extends TestCase
 
     it("count an assertion on a call's result as a test of the same call", async () => {
         const found = await calls({
-            ...rules,
+            ...RULES,
             ...asserts,
             "src/Box.php": php("App", "class Box\n{\n    public function rule(): Rule { return new Multi(); }\n}"),
             "tests/BoxTest.php": php("App\\Tests", String.raw`use App\Box;
@@ -246,7 +246,7 @@ class BoxTest extends TestCase
 
     it("count a helper's PHPDoc assertion of a parameter, \`$this\` or a property as a test of what the call passes, is called on, or hangs off it", async () => {
         const found = await calls({
-            ...rules,
+            ...RULES,
             "src/Guard.php": php("App", String.raw`final class Guard
 {
     /** @phpstan-assert-if-true Multi $x */
@@ -291,7 +291,7 @@ class BoxTest extends TestCase
 
     it("count \`===\`, \`!==\`, a \`match\` arm and \`in_array()\` as tests of each side by the other's class; a scalar, or a class the receiver is anyway, tests nothing", async () => {
         const found = await calls({
-            ...rules,
+            ...RULES,
             "src/A.php": php("App", String.raw`class A
 {
     public function __construct(private Multi $multi) {}
@@ -323,7 +323,7 @@ class BoxTest extends TestCase
 
     it("count \`get_debug_type()\` and \`get_parent_class()\`, which PHPStan compares as \`get_class()\`", async () => {
         const found = await calls({
-            ...rules,
+            ...RULES,
             "src/A.php": php("App", "class A\n{\n    public function go(Rule $a, Rule $b): void\n    {\n        if (get_debug_type($a) === Multi::class) {\n            $a->literals();\n        }\n        if (get_parent_class($b) === Rule::class) {\n            $b->literals();\n        }\n    }\n}"),
         });
         expect(found).toEqual([]);
@@ -331,7 +331,7 @@ class BoxTest extends TestCase
 
     it("leave a value an inline \`@var\` types with another class than its own, from there on: above its \`$x = …;\`, or alone", async () => {
         const found = await calls({
-            ...rules,
+            ...RULES,
             "src/Pool.php": php("App", "class Pool\n{\n    public function get(): Rule { return new Multi(); }\n}"),
             "src/A.php": php("App", String.raw`class A
 {
@@ -361,8 +361,7 @@ class BoxTest extends TestCase
 
 describe("PHP's narrowing calls", () => {
     const rules = {
-        "src/Rule.php": php("App", "class Rule\n{\n    public function literals(): array { return []; }\n    public function hash(): string { return ''; }\n}"),
-        "src/Multi.php": php("App", "class Multi extends Rule\n{\n    public function literals(): array { return [1]; }\n}"),
+        ...RULES,
         "src/Box.php": php("App", "class Box\n{\n    public Rule $rule;\n\n    public function rule(): Rule { return new Multi(); }\n}"),
         "src/Pool.php": php("App", "class Pool\n{\n    public function get(): Rule { return new Multi(); }\n    public function multi(): Multi { return new Multi(); }\n}"),
         "tests/TestCase.php": php("App\\Tests", "abstract class TestCase\n{\n    public static function assertSame(mixed $expected, mixed $actual, string $message = ''): void {}\n}"),
@@ -569,8 +568,7 @@ describe("PHP's enums", () => {
 describe("PHP's narrowed values", () => {
     it("leave a property the function assigns, and a variable given a value a test may narrow", async () => {
         const found = await calls({
-            "src/Rule.php": php("App", "class Rule\n{\n    public function literals(): array { return []; }\n}"),
-            "src/Multi.php": php("App", "class Multi extends Rule\n{\n    public function literals(): array { return [1]; }\n}"),
+            ...RULES,
             "src/A.php": php("App", "class A\n{\n    private Rule $rule;\n\n    public function go(Rule $r): void\n    {\n        $this->rule = new Multi();\n        $this->rule->literals();\n        if ($r instanceof Multi) {\n            $s = $r;\n            $s->literals();\n        }\n    }\n\n    public function other(): void { $this->rule->literals(); }\n}"),
         });
         expect(found.filter((l) => !l.includes("call class"))).toEqual(["src/A.php:18 call Rule::literals()"]);
@@ -783,12 +781,22 @@ class ATest extends \PHPUnit\Framework\TestCase
         expect(found).toEqual(["src/A.php:8 call B::pub()", "src/A.php:9 call B::pub()", "src/A.php:10 call B::pub()"]);
     });
 
+
     it("read a property declared and visible, which `__get` never serves; leave a private one from another class, and an untyped one", async () => {
         const found = await calls({
             "src/B.php": B,
             "src/P.php": php("App", "class P\n{\n    private B $own;\n    protected B $shared;\n    public $loose;\n    public B $open;\n}"),
             "src/G.php": php("App", "class G\n{\n    public B $b;\n    public function __get($n) {}\n}"),
             "src/A.php": php("App", "class A extends P\n{\n    public function go(G $g): void { $this->own->pub(); $this->shared->pub(); $this->loose->pub(); $this->open->pub(); $g->b->pub(); }\n}"),
+        });
+        expect(found).toEqual(["src/A.php:6 call B::pub()", "src/A.php:6 call B::pub()", "src/A.php:6 call B::pub()"]);
+    });
+
+    it("read a property by its read visibility: `private(set)` and `protected(set)` limit only its writes, as PHP 8.4's do", async () => {
+        const found = await calls({
+            "src/B.php": B,
+            "src/P.php": php("App", "class P\n{\n    public private(set) B $a;\n    protected(set) B $b;\n    protected private(set) B $d;\n    public function __construct(private(set) B $c) {}\n}"),
+            "src/A.php": php("App", "class A\n{\n    public function go(P $p): void { $p->a->pub(); $p->b->pub(); $p->c->pub(); $p->d->pub(); }\n}"),
         });
         expect(found).toEqual(["src/A.php:6 call B::pub()", "src/A.php:6 call B::pub()", "src/A.php:6 call B::pub()"]);
     });
@@ -844,13 +852,15 @@ describe("PHP files the parser read with errors", () => {
 describe("PHP's reads", () => {
     const want = async (files: Record<string, string>, exists: (path: string) => boolean | undefined) => {
         const all: Record<string, string> = { "composer.json": JSON.stringify({ autoload: { "psr-4": { "App\\": "src/", "App\\Support\\": ["src/Macroable/", "src/Collections/"] } } }), ...files };
-        return phpWants(await parse(all), { known: Object.keys(all), text: (p) => all[p], exists }, (p) => p === "src/A.php");
+        return phpWants(await parse(all, PHP_FILES), { known: Object.keys(all), text: (p) => all[p], exists, paths: [] }, (p) => p === "src/A.php");
     };
 
     it("want the file Composer would load for each class a changed file's sites reach, the first not known missing", async () => {
         const a = { "src/A.php": php("App", "use App\\Support\\Str;\n\nclass A extends Base\n{\n    public function go(Str $s): void { $this->run(); }\n}") };
         expect(await want(a, (p) => (p in a ? true : undefined))).toEqual(["src/Base.php", "src/Macroable/Str.php"]);
-        expect(await want(a, (p) => (p in a ? true : p === "src/Macroable/Str.php" || p === "src/Collections/Str.php" ? false : undefined))).toEqual(["src/Base.php", "src/Support/Str.php"]);
+        // Both of the prefix's folders known to miss Str: the next prefix's file.
+        const missing = new Set(["src/Macroable/Str.php", "src/Collections/Str.php"]);
+        expect(await want(a, (p) => (p in a || (missing.has(p) ? false : undefined)))).toEqual(["src/Base.php", "src/Support/Str.php"]);
     });
 
     it("want the parents of a receiver that trait or closure code calls: one may have a private method PHP runs instead", async () => {

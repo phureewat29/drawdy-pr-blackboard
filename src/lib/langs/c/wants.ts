@@ -1,132 +1,67 @@
 /**
- * What the read tier fetches for C's calls, asked again after each round:
- *
- * 1. each changed C file's build files and the files they include (their
- *    `-D` flags define macros for every line, and their `-I` flags say where
- *    includes are);
- * 2. the headers each changed C file includes, and theirs: the includer's
- *    folder's file first, then, where that isn't there, each place among the
- *    build files' include folders (`includes.ts`), so the resolver knows
- *    which one exists and reads the one that does;
- * 3. for a call to a name a header of that unit declares, the `.c` file
- *    beside the header (`rax.h`'s `rax.c`), where C code usually defines what
- *    a header declares: its definition is found, and a second one blocks a
- *    line. Its build files and headers are asked for where it defines a name
- *    a changed file calls (its unit tells that definition's linkage) or calls
- *    a function a changed file defines (its calls are lines into the PR);
- *    not for a `.c` that does neither.
- *
- * Nothing enforces the convention: a definition links only once a file read
- * holds it, and no other file read defines the name (`resolver.ts`).
+ * Asked again after each round: each changed C file's build files; every place its includes may resolve to, so the
+ * resolver knows which one exists; and for a call to a name a header declares, the `.c` file beside the header
+ * (`rax.h`'s `rax.c`), where C code usually defines it. Nothing enforces that convention: a definition links only once
+ * a file read holds it, and no other defines it.
  */
 
-import type { GFile } from "../../anyfacts.ts";
-import type { ModuleContext } from "../../anylink.ts";
-import { child, textOf } from "../../syntax.ts";
+import type { RulesFile } from "../../engine/rule-table.ts";
+import type { ModuleContext } from "../../engine/pack.ts";
+import { reachable } from "../../core/lists.ts";
+import { dirOf } from "../../core/paths.ts";
+import { child, nodesWhere, textOf } from "../../engine/syntax.ts";
+import { memoize, uniq } from "../../../vendor/es-toolkit.ts";
 import { folderBuild, type BuildCache, type FolderBuild } from "./build.ts";
-import { candidatesOf, dirOf, type Search } from "./includes.ts";
-import { readPreproc } from "./preproc.ts";
+import { NO_SEARCH, resolveInclude, type Resolved } from "./includes.ts";
+import { headerNameOf, readPreproc, type Include } from "./preproc.ts";
 import { reserved } from "./reserved.ts";
+import { C_SOURCE } from "./resolver/reads.ts";
 
-const C_FILE = /\.c$/;
 const HEADER = /\.(?:h|hh|hpp|hxx|inc|def)$/i;
 
-/** The names a C file calls bare. */
-const calledNames = (f: GFile): Set<string> => {
+const calledNames = (f: RulesFile): Set<string> => {
     const t = f.flat;
-    const out = new Set<string>();
-    for (let n = 0; n < t.count; n++) {
-        if (t.type[n] !== "call_expression") continue;
-        const callee = child(t, n, "function");
-        if (callee >= 0 && t.type[callee] === "identifier") out.add(textOf(t, callee));
-    }
-    return out;
+    const callees = nodesWhere(t, (n) => t.type[n] === "call_expression").map((n) => child(t, n, "function"));
+    return new Set(callees.filter((c) => c >= 0 && t.type[c] === "identifier").map((c) => textOf(t, c)));
 };
 
-/** The functions a C file defines. */
-const definedNames = (f: GFile): string[] => f.units.filter((u) => u.kind === "function").map((u) => u.name);
+const definedNames = (f: RulesFile): string[] => f.units.filter((u) => u.kind === "function").map((u) => u.name);
 
-export const cWants = (files: readonly GFile[], ctx: ModuleContext, changed: (path: string) => boolean): string[] => {
+export const cWants = (files: readonly RulesFile[], ctx: ModuleContext, changed: (path: string) => boolean): string[] => {
     const known = new Set(ctx.known);
-    const exists = (p: string): boolean | undefined => (known.has(p) ? true : ctx.exists?.(p));
-    const out: string[] = [];
-    const ask = (p: string) => {
-        if (!known.has(p)) out.push(p);
-    };
-    /** What a folder's build files write, as far as they were read; those not yet asked for (and the files they include) are asked for. */
+    const exists = (p: string): boolean | undefined => (known.has(p) ? true : ctx.exists(p));
     const builds = new Map<string, FolderBuild>();
+    // This round's only: what a build file reads depends on the files known, which grow each round.
     const cache: BuildCache = new Map();
-    const buildOf = (dir: string): FolderBuild => {
-        let b = builds.get(dir);
-        if (!b) builds.set(dir, (b = folderBuild(dir, ctx.text, exists, cache)));
-        b.pending.forEach(ask);
-        return b;
+    const folder = memoize((dir: string) => folderBuild(dir, ctx.text, exists, cache), { cache: builds });
+    /** For a computed include (`#include RAX_MALLOC_INCLUDE`): the paths each definition of the macro writes. */
+    const valuesOf = (name: string): Pick<Include, "spec" | "angle">[] => {
+        const texts = [...known].map((p) => ctx.text(p)).filter((t): t is string => t !== undefined && /#\s*define/.test(t) && t.includes(name));
+        const macros = [...texts.flatMap((t) => readPreproc(t).macros), ...[...builds.values()].flatMap((b) => b.defines)];
+        return macros.flatMap((m) => {
+            const v = m.name === name && !m.params ? headerNameOf(m.body.trim()) : null;
+            return v?.whole ? [{ spec: v.spec, angle: v.angle }] : [];
+        });
     };
-    /** A C file's include search, once its build files are read. */
-    const searchOf = (path: string): Search | null => {
-        const b = buildOf(dirOf(path));
-        return b.pending.length > 0 ? null : b.search;
+    const specsOf = (i: Include): Pick<Include, "spec" | "angle">[] => {
+        if (i.spec) return [i];
+        return i.macro ? valuesOf(i.macro) : [];
     };
-    /** The paths each definition of a macro writes, among the texts and the build files read: for a computed include (`#include RAX_MALLOC_INCLUDE`). */
-    const valuesOf = (name: string) => {
-        const out: { spec: string; angle: boolean }[] = [];
-        const add = (m: { name: string; params: string[] | null; body: string }) => {
-            const v = m.name === name && !m.params ? /^(?:"([^"]+)"|<([^>]+)>)$/.exec(m.body.trim()) : null;
-            if (v) out.push({ spec: v[1] ?? v[2], angle: !!v[2] });
-        };
-        for (const p of known) {
-            const t = ctx.text(p);
-            if (t !== undefined && /#\s*define/.test(t) && t.includes(name)) readPreproc(t).macros.forEach(add);
-        }
-        for (const b of builds.values()) b.defines.forEach(add);
-        return out;
-    };
-    /** The headers a unit reaches, from its main file: each place an include may resolve to is asked for, and what resolves is followed. */
-    const closure = (main: string): Set<string> => {
-        const seen = new Set<string>([main]);
-        const search = searchOf(main);
-        const queue = [main];
-        const follow = (p: string) => {
-            if (!seen.has(p)) {
-                seen.add(p);
-                queue.push(p);
-            }
-        };
-        while (queue.length > 0) {
-            const path = queue.shift()!;
+    /** Until its build files are read, an include is looked for in the includer's own folder alone. */
+    const closure = (main: string): { reached: string[]; asked: string[] } => {
+        const b = folder(dirOf(main));
+        const search = b.pending.length > 0 ? NO_SEARCH : b.search;
+        const includesOf = memoize((path: string): Resolved[] => {
             const text = ctx.text(path);
-            if (text === undefined) continue;
-            for (const inc of readPreproc(text).includes.flatMap((i) => (i.spec ? [i] : i.macro ? valuesOf(i.macro) : []))) {
-                // The includer's own folder first: no build file is needed to look there.
-                const own = candidatesOf(path, inc.spec, inc.angle);
-                if (own === "system") continue;
-                if (own.own) {
-                    const e = exists(own.own);
-                    if (e === undefined) {
-                        ask(own.own);
-                        continue;
-                    }
-                    if (e) {
-                        follow(own.own);
-                        continue;
-                    }
-                }
-                if (!search) continue;
-                const c = candidatesOf(path, inc.spec, inc.angle, search);
-                if (c === "system") continue;
-                const pending = c.others.filter((p) => exists(p) === undefined);
-                if (pending.length > 0) {
-                    pending.forEach(ask);
-                    continue;
-                }
-                const found = c.others.filter((p) => exists(p) === true);
-                if (found.length === 1) follow(found[0]);
-            }
-        }
-        return seen;
+            if (text === undefined) return [];
+            return readPreproc(text).includes.flatMap(specsOf).map((inc) => resolveInclude(path, inc.spec, inc.angle, exists, search));
+        });
+        const reached = reachable([main], (path) => includesOf(path).flatMap((r) => (r.kind === "file" ? [r.path] : [])));
+        const pending = reached.flatMap((path) => includesOf(path).flatMap((r) => (r.kind === "pending" ? r.paths : [])));
+        return { reached, asked: [...b.pending, ...pending] };
     };
-    const changedC = files.filter((f) => C_FILE.test(f.path) && changed(f.path));
-    const reached = new Set(changedC.flatMap((f) => [...closure(f.path)]));
+    const changedC = files.filter((f) => C_SOURCE.test(f.path) && changed(f.path));
+    const walks = changedC.map((f) => closure(f.path));
     // A name the C library may own, or one the calling file defines itself, needs no other definition read.
     const called = new Set(
         changedC.flatMap((f) => {
@@ -136,18 +71,20 @@ export const cWants = (files: readonly GFile[], ctx: ModuleContext, changed: (pa
     );
     const defined = new Set(changedC.flatMap(definedNames));
     const byPath = new Map(files.map((f) => [f.path, f]));
-    // The `.c` beside each header that declares a name a changed file calls; what it needs read for its lines into the PR, or for its definitions.
-    for (const h of reached) {
-        if (!HEADER.test(h)) continue;
+    /** For a header declaring a name a changed file calls: its `.c` sibling, and where that is read, unchanged and linked to the change, what it reaches. */
+    const siblingAsks = (h: string): string[] => {
+        if (!HEADER.test(h)) return [];
         const text = ctx.text(h);
-        if (text === undefined || !(text.match(/[A-Za-z_]\w*(?=\s*\()/g) ?? []).some((n) => called.has(n))) continue;
+        if (text === undefined || !(text.match(/[A-Za-z_]\w*(?=\s*\()/g) ?? []).some((n) => called.has(n))) return [];
         const sibling = h.replace(/\.[^./]+$/, ".c");
         const e = exists(sibling);
-        if (e === undefined) ask(sibling);
+        const asked = e === undefined ? [sibling] : [];
         const g = e ? byPath.get(sibling) : undefined;
-        if (!g || changed(sibling)) continue;
-        // Its unit tells the linkage of a definition a changed file calls; its calls into a changed file are lines into the PR.
-        if (definedNames(g).some((n) => called.has(n)) || [...calledNames(g)].some((n) => defined.has(n))) closure(sibling);
-    }
-    return [...new Set(out)];
+        if (!g || changed(sibling)) return asked;
+        const linked = definedNames(g).some((n) => called.has(n)) || [...calledNames(g)].some((n) => defined.has(n));
+        return linked ? [...asked, ...closure(sibling).asked] : asked;
+    };
+    const reached = new Set(walks.flatMap((w) => w.reached));
+    const asked = [...walks.flatMap((w) => w.asked), ...[...reached].flatMap(siblingAsks)];
+    return uniq(asked).filter((p) => !known.has(p));
 };

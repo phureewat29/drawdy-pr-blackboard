@@ -1,12 +1,8 @@
 /**
- * PHP's own functions a variable is often passed to, by lowercase name, as
- * PHP 8.4's reflection gives them: those taking every argument by value,
- * and those taking some by reference, with their positions (`preg_match:2`,
- * `+` for every one from there). A function not listed may take any by
- * reference. The by-value ones are the 120 most called with a variable in
- * Composer, Laravel and Symfony, and a few that take objects: `assert`,
- * `isset`, `empty`, `get_object_vars`, `iterator_count`, `is_countable`,
- * `is_iterable`, `print_r` and `strval`.
+ * PHP's own functions a variable is often passed to, by lowercase name, as PHP 8.4's reflection gives them: every
+ * argument by value, or one by reference at a position (`preg_match:2`). A function not listed may take any by
+ * reference. The by-value ones are the 120 most called with a variable in Composer, Laravel and Symfony, plus a few
+ * that take objects.
  */
 
 const TABLE =
@@ -22,15 +18,15 @@ const TABLE =
     "var_export version_compare array_push:0 array_unshift:0 array_walk:0 array_walk_recursive:0 is_callable:2 parse_str:1 preg_match:2 preg_match_all:2 " +
     "preg_replace:4 preg_replace_callback:4 str_ireplace:3 str_replace:3 uasort:0 uksort:0 usort:0";
 
-export const BUILTINS: ReadonlyMap<string, string> = new Map(TABLE.split(" ").map((e) => [e.split(":")[0], e.split(":")[1] ?? ""]));
+/** Each function's by-reference position, -1 for none. */
+export const BUILTINS: ReadonlyMap<string, number> = new Map(
+    TABLE.split(" ").map((entry): [string, number] => {
+        const [name, position] = entry.split(":");
+        return [name, position === undefined ? -1 : Number(position)];
+    })
+);
 
-/**
- * PHPUnit's assertions, by lowercase name less `assert`: a call of one no
- * file read declares is PHPUnit's, which takes its arguments by value and
- * narrows only as `narrowing.ts` reads (`assertInstanceOf`, `assertSame`).
- * They are the ones Composer, Laravel and Symfony call, and PHPUnit's
- * others most used.
- */
+/** PHPUnit's assertions, lowercase, less `assert`: those Composer, Laravel and Symfony call, and PHPUnit's others most used. */
 const PHPUNIT_NAMES =
     "same equals true false instanceof stringcontainsstring null arrayhaskey stringnotcontainsstring arraynothaskey notsame notnull contains fileexists " +
     "notempty empty stringequalsfile isarray stringmatchesformat greaterthan lessthanorequal stringstartswith stringendswith that " +
@@ -46,5 +42,4 @@ const PHPUNIT_NAMES =
 
 export const PHPUNIT: ReadonlySet<string> = new Set(PHPUNIT_NAMES.split(" ").map((n) => `assert${n}`));
 
-/** The classes of webmozart/assert and beberlei/assert, by lowercase full name: their methods are known as PHPUnit's are. */
 export const ASSERT_CLASSES: ReadonlySet<string> = new Set(["webmozart\\assert\\assert", "assert\\assertion", "assert\\assert"]);

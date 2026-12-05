@@ -1,186 +1,167 @@
 /**
- * Which project compiles a C# file, as far as its MSBuild files say without
- * running anything. A file's project is the nearest folder above it holding
- * a project file named for the folder (`src/Foo/Foo.csproj`), an SDK-style
- * one (an old-style project lists its files); its MSBuild files are that
- * one, the nearest `Directory.Build.props` and `Directory.Build.targets`
- * above the project (`Directory.build.*` too, which a Windows build finds),
- * and what they import. A file is compiled for sure only when all of them
- * were read and none may take it out: a `Compile Remove` or `Exclude` that
- * matches it (whatever its condition, in a target too), an excluded
- * pattern, default items turned off, or a pattern or an import whose path
- * can't be read.
+ * Which project compiles a C# file, as far as its MSBuild files say without running anything: the nearest project
+ * file named for its folder (`src/Foo/Foo.csproj`), SDK-style (an old-style one lists its files), the nearest
+ * `Directory.Build.props` and `.targets` above it, and what they import. A file is compiled for sure only when all of
+ * them were read and none may take it out: a `Compile Remove` or `Exclude` that matches it (whatever its condition,
+ * in a target too), an excluded pattern, default items turned off, or a pattern or an import whose path can't be read.
  */
 
-import type { ModuleContext } from "../../anylink.ts";
+import { isNotNil, uniq } from "../../../vendor/es-toolkit.ts";
+import type { ModuleContext } from "../../engine/pack.ts";
+import { firstResult } from "../../core/lists.ts";
+import { lookup } from "../../core/maps.ts";
+import { dirOf, fileName, foldersUp, inDir, normalize } from "../../core/paths.ts";
 
-const dirOf = (path: string) => path.split("/").slice(0, -1).join("/");
-const join = (dir: string, rel: string) => (dir ? `${dir}/${rel}` : rel);
-
-/** A path with `\`, `.` and `..` resolved; null when it leaves the repository. */
-const normalize = (path: string): string | null => {
-    const out: string[] = [];
-    for (const seg of path.replace(/\\/g, "/").split("/")) {
-        if (seg === "" || seg === ".") continue;
-        if (seg !== "..") out.push(seg);
-        else if (out.length === 0) return null;
-        else out.pop();
-    }
-    return out.join("/");
-};
-
-/** A folder and the folders above it, nearest first, the repository's root ("") last. */
-const above = (dir: string): string[] => {
-    const parts = dir ? dir.split("/") : [];
-    return parts.map((_, i) => parts.slice(0, parts.length - i).join("/")).concat("");
-};
-
-/** The project files a file may belong to, nearest first: each folder's own `<folder>.csproj`. */
 export const projectCandidates = (path: string): string[] =>
-    above(dirOf(path))
+    foldersUp(dirOf(path))
         .filter((d) => d !== "")
-        .map((d) => `${d}/${d.split("/").pop()}.csproj`);
+        .map((d) => inDir(d, `${fileName(d)}.csproj`));
 
-/** What a file's project says of its sources: the MSBuild files still to read, whether something is unknown, and what takes files out. */
-export type Project = { dir: string; want: string[]; unknown: boolean; removals: RegExp[] };
+type Project = { dir: string; want: string[]; unknown: boolean; removals: RegExp[] };
 
 const attr = (tag: string, name: string): string | null => {
     const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(tag);
     return m ? (m[1] ?? m[2]) : null;
 };
 
-/** An MSBuild glob as a regular expression over repository paths, `**` any folders, a folder everything in it; without case, as on Windows. */
+const GLOB = lookup<string>({ "*": "[^/]*", "?": "[^/]", "**": "(?:.*/)?", "**/": "(?:.*/)?" });
+
+/** An MSBuild glob as a regular expression over repository paths: `**` any folders, a folder everything in it; without case, as on Windows. */
 const globRe = (pattern: string): RegExp => {
-    let re = "";
-    for (let i = 0; i < pattern.length; i++) {
-        const c = pattern[i];
-        if (c === "*" && pattern[i + 1] === "*") {
-            i++;
-            if (pattern[i + 1] === "/") i++;
-            re += "(?:.*/)?";
-            if (pattern[i] === "*" && i === pattern.length - 1) re += ".*";
-        } else if (c === "*") re += "[^/]*";
-        else if (c === "?") re += "[^/]";
-        else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    }
+    const re = pattern.replace(/\*\*\/?|[*?]|[.+^${}()|[\]\\]/g, (m: string, at: number) => (m === "**" && at + 2 === pattern.length ? "(?:.*/)?.*" : (GLOB(m) ?? `\\${m}`)));
     return new RegExp(`^${re}(?:/.*)?$`, "i");
 };
 
 /** Properties set with no condition in the files read so far, which an import's path may name. */
-const plainProperties = (xmls: readonly string[]): Map<string, string> => {
-    const props = new Map<string, string>();
-    for (const xml of xmls) {
-        for (const g of xml.matchAll(/<PropertyGroup(\s[^>]*)?>([\s\S]*?)<\/PropertyGroup>/gi)) {
-            if (/Condition/i.test(g[1] ?? "")) continue;
-            for (const p of g[2].matchAll(/<(\w+)(\s[^>]*)?>([^<]*)<\/\1>/g)) if (!/Condition/i.test(p[2] ?? "")) props.set(p[1].toLowerCase(), p[3].trim());
-        }
-    }
-    return props;
-};
+const plainProperties = (xmls: readonly string[]): Map<string, string> =>
+    new Map(
+        xmls
+            .flatMap((xml) => [...xml.matchAll(/<PropertyGroup(\s[^>]*)?>([\s\S]*?)<\/PropertyGroup>/gi)])
+            .filter((g) => !/Condition/i.test(g[1] ?? ""))
+            .flatMap((g) => [...g[2].matchAll(/<(\w+)(\s[^>]*)?>([^<]*)<\/\1>/g)])
+            .filter((p) => !/Condition/i.test(p[2] ?? ""))
+            .map((p) => [p[1].toLowerCase(), p[3].trim()])
+    );
 
+/** Marks a path that starts at the repository's root, never at the folder it is written in. */
 const ROOT = "\u0000";
 
+/** The first of some paths that exists, or may (`exists` undefined: not read yet); none asked after it. */
+const firstExisting = (paths: readonly string[], ctx: ModuleContext): { path: string; exists: true | undefined } | undefined =>
+    firstResult(paths, (path) => {
+        const exists = ctx.exists(path);
+        return exists === false ? null : { path, exists };
+    });
+
+/** The nearest `name` at or above a folder, as `GetPathOfFileAbove` finds it; null when there is none, or one not read yet may be it (`want` gets it). */
+const fileAbove = (from: string, name: string, ctx: ModuleContext, want: string[]): string | null => {
+    const nearest = firstExisting(foldersUp(from).map((d) => inDir(d, name)), ctx);
+    if (!nearest) return null;
+    if (!nearest.exists) want.push(nearest.path);
+    return nearest.exists ? nearest.path : null;
+};
+
 /**
- * The repository path an MSBuild path names, relative to `base` unless it
- * starts at a known folder: this file's (`$(MSBuildThisFileDirectory)`), the
- * project's, or one `GetPathOfFileAbove` finds. Null when something in it
- * can't be known; `want`, files whose answers would tell.
+ * The repository path an MSBuild path names, relative to `base` unless it starts at a known folder
+ * (`$(MSBuildThisFileDirectory)`, the project's, `GetPathOfFileAbove`'s). Null when a call or a property is left as
+ * written or a property's value holds one; `want`: files whose answers would tell.
  */
 const pathOf = (value: string, file: string, projectDir: string, base: string, props: ReadonlyMap<string, string>, ctx: ModuleContext, want: string[]): string | null => {
-    let failed = false;
-    let v = value.trim().replace(/\$\(\[MSBuild\]::GetPathOfFileAbove\(\s*'([^']+)'\s*,\s*'([^']*)'\s*\)\)/gi, (_, name: string, start: string) => {
-        const from = pathOf(start, file, projectDir, dirOf(file), props, ctx, want);
-        if (from === null) return ((failed = true), "");
-        for (const d of above(from)) {
-            const c = join(d, name);
-            const e = ctx.exists?.(c);
-            if (e) return `${ROOT}/${c}`;
-            if (e === undefined) {
-                want.push(c);
-                return ((failed = true), "");
-            }
-        }
-        return ((failed = true), "");
-    });
-    v = v.replace(/\$\((\w+)\)/g, (m, name: string) => {
-        const key = name.toLowerCase();
-        if (key === "msbuildthisfiledirectory") return `${ROOT}/${dirOf(file)}/`;
-        if (key === "msbuildprojectdirectory") return `${ROOT}/${projectDir}`;
-        const p = props.get(key);
-        if (p === undefined || /[$@%]\(/.test(p)) failed = true;
-        return p ?? m;
-    });
-    if (failed || /[$@%]\(/.test(v)) return null;
-    return v.startsWith(ROOT) ? normalize(v.slice(ROOT.length)) : normalize(join(base, v));
+    const v = value
+        .trim()
+        .replace(/\$\(\[MSBuild\]::GetPathOfFileAbove\(\s*'([^']+)'\s*,\s*'([^']*)'\s*\)\)/gi, (m, name: string, start: string) => {
+            const from = pathOf(start, file, projectDir, dirOf(file), props, ctx, want);
+            const found = from === null ? null : fileAbove(from, name, ctx, want);
+            return found === null ? m : `${ROOT}/${found}`;
+        })
+        .replace(/\$\((\w+)\)/g, (m, name: string) => {
+            const key = name.toLowerCase();
+            if (key === "msbuildthisfiledirectory") return `${ROOT}/${dirOf(file)}/`;
+            if (key === "msbuildprojectdirectory") return `${ROOT}/${projectDir}`;
+            return props.get(key) ?? m;
+        });
+    if (/[$@%]\(/.test(v)) return null;
+    return normalize((v.startsWith(ROOT) ? v.slice(ROOT.length) : inDir(base, v)).replace(/\\/g, "/"));
 };
 
-/** A file's project, read from the project file and the files it brings in, as far as the reads went; null when no project file is found. */
+/** A file's project file: null when none is found, undefined when a nearer one may exist unread. */
+const projectFile = (path: string, ctx: ModuleContext): string | null | undefined => {
+    const nearest = firstExisting(projectCandidates(path), ctx);
+    if (!nearest) return null;
+    return nearest.exists ? nearest.path : undefined;
+};
+
+/** The nearest `Directory.Build.<ext>` at or above a folder, in either spelling (a Windows build finds `Directory.build.*` too); where one not read yet may be nearer, those spellings (`unread`). */
+const directoryBuild = (dir: string, ext: string, ctx: ModuleContext): { file?: string; unread: string[] } =>
+    firstResult(foldersUp(dir), (d) => {
+        const names = [`Directory.Build.${ext}`, `Directory.build.${ext}`].map((n) => inDir(d, n));
+        const known = names.map((c) => ctx.exists(c));
+        const file = names.find((_, i) => known[i] === true);
+        if (file) return { file, unread: [] };
+        const unread = names.filter((_, i) => known[i] === undefined);
+        return unread.length > 0 ? { unread } : null;
+    }) ?? { unread: [] };
+
+const SDK_STYLE = /<Project\b[^>]*\bSdk\s*=|<Sdk\b[^>]*\bName\s*=|<Import\b[^>]*\bSdk\s*=/i;
+
+const DEFAULT_ITEMS_OFF = /<EnableDefault(Compile)?Items\b[^>]*>\s*false\s*</i;
+
+const importsOf = (xml: string): string[] =>
+    [...xml.matchAll(/<Import\b[^>]*>/gi)].flatMap((m) => {
+        const project = attr(m[0], "Project");
+        return project === null || attr(m[0], "Sdk") !== null || /Sdk\.(props|targets)$/i.test(project) ? [] : [project];
+    });
+
+const removalsOf = (xml: string): string[] =>
+    [
+        ...[...xml.matchAll(/<Compile\b[^>]*>/gi)].flatMap((m) => ["Remove", "Exclude"].flatMap((a) => (attr(m[0], a) ?? "").split(";"))),
+        ...[...xml.matchAll(/<(DefaultItemExcludes(?:InProjectFolder)?)\b[^>]*>([^<]*)</gi)].flatMap((m) => m[2].split(";").filter((p) => !new RegExp(`^\\s*\\$\\(${m[1]}\\)\\s*$`, "i").test(p))),
+    ].filter((p) => p.trim() !== "");
+
+const FILES_CAP = 40;
+
+type FileRead = { removals: RegExp[]; unknown: boolean };
+
+/** `reads[i]` is what `files[i]` said; `texts` have their comments taken out. */
+type Reading = { files: readonly string[]; reads: readonly FileRead[]; texts: readonly string[] };
+
+const readOn = (r: Reading, dir: string, ctx: ModuleContext, want: string[]): Reading => {
+    const i = r.reads.length;
+    if (i >= r.files.length || i >= FILES_CAP) return r;
+    const f = r.files[i];
+    const raw = ctx.text(f);
+    if (raw === undefined && ctx.exists(f) !== false) want.push(f);
+    if (raw === undefined) return readOn({ ...r, reads: [...r.reads, { removals: [], unknown: true }] }, dir, ctx, want);
+    const xml = raw.replace(/<!--[\s\S]*?-->/g, "");
+    const texts = [...r.texts, xml];
+    const props = plainProperties(texts);
+    const at = (value: string, base: string) => pathOf(value, f, dir, base, props, ctx, want);
+    const imported = importsOf(xml).map((project) => at(project, dirOf(f)));
+    const removed = removalsOf(xml).map((pattern) => at(pattern, dir));
+    const read = { removals: removed.filter(isNotNil).map(globRe), unknown: (i === 0 && !SDK_STYLE.test(xml)) || imported.includes(null) || removed.includes(null) || DEFAULT_ITEMS_OFF.test(xml) };
+    const files = [...r.files, ...uniq(imported.filter(isNotNil)).filter((p) => !r.files.includes(p))];
+    return readOn({ files, reads: [...r.reads, read], texts }, dir, ctx, want);
+};
+
+/** Null when no project file is found; otherwise as far as the reads went. */
 export const projectOf = (path: string, ctx: ModuleContext): Project | null => {
-    let file: string | null = null;
-    for (const c of projectCandidates(path)) {
-        const e = ctx.exists?.(c);
-        if (e === undefined) return { dir: "", want: [], unknown: true, removals: [] };
-        if (e) {
-            file = c;
-            break;
-        }
-    }
+    const file = projectFile(path, ctx);
+    if (file === undefined) return { dir: "", want: [], unknown: true, removals: [] };
     if (file === null) return null;
     const dir = dirOf(file);
-    const want: string[] = [];
-    let unknown = false;
+    const builds = ["props", "targets"].map((ext) => directoryBuild(dir, ext, ctx));
+    const want = builds.flatMap((b) => b.unread);
+    const { reads } = readOn({ files: [file, ...builds.flatMap((b) => (b.file ? [b.file] : []))], reads: [], texts: [] }, dir, ctx, want);
     // The SDK's default excludes: the output folders and any folder whose name starts with a dot.
-    const removals: RegExp[] = [globRe(join(dir, "bin/**")), globRe(join(dir, "obj/**")), globRe(join(dir, "**/.*/**"))];
-    const files: string[] = [file];
-    // The nearest Directory.Build.props and .targets at or above the project's folder.
-    for (const ext of ["props", "targets"]) {
-        for (const d of above(dir)) {
-            const cs = [`Directory.Build.${ext}`, `Directory.build.${ext}`].map((n) => join(d, n));
-            const es = cs.map((c) => ctx.exists?.(c));
-            const hit = cs.find((_, i) => es[i] === true);
-            if (hit) files.push(hit);
-            else if (es.some((e) => e === undefined)) {
-                want.push(...cs.filter((_, i) => es[i] === undefined));
-                unknown = true;
-            } else continue;
-            break;
-        }
-    }
-    const texts: string[] = [];
-    for (let i = 0; i < files.length && i < 40; i++) {
-        const f = files[i];
-        const raw = ctx.text(f);
-        if (raw === undefined) {
-            if (ctx.exists?.(f) !== false) want.push(f);
-            unknown = true;
-            continue;
-        }
-        const xml = raw.replace(/<!--[\s\S]*?-->/g, "");
-        texts.push(xml);
-        if (i === 0 && !/<Project\b[^>]*\bSdk\s*=|<Sdk\b[^>]*\bName\s*=|<Import\b[^>]*\bSdk\s*=/i.test(xml)) unknown = true;
-        const props = plainProperties(texts);
-        for (const m of xml.matchAll(/<Import\b[^>]*>/gi)) {
-            const project = attr(m[0], "Project");
-            if (project === null || attr(m[0], "Sdk") !== null || /Sdk\.(props|targets)$/i.test(project)) continue;
-            const p = pathOf(project, f, dir, dirOf(f), props, ctx, want);
-            if (p === null) unknown = true;
-            else if (!files.includes(p)) files.push(p);
-        }
-        if (/<EnableDefault(Compile)?Items\b[^>]*>\s*false\s*</i.test(xml)) unknown = true;
-        const patterns: string[] = [];
-        for (const m of xml.matchAll(/<Compile\b[^>]*>/gi)) for (const a of ["Remove", "Exclude"]) patterns.push(...(attr(m[0], a) ?? "").split(";"));
-        for (const m of xml.matchAll(/<(DefaultItemExcludes(?:InProjectFolder)?)\b[^>]*>([^<]*)</gi)) patterns.push(...m[2].split(";").filter((p) => !new RegExp(`^\\s*\\$\\(${m[1]}\\)\\s*$`, "i").test(p)));
-        for (const p of patterns) {
-            if (p.trim() === "") continue;
-            const at = pathOf(p, f, dir, dir, props, ctx, want);
-            if (at === null) unknown = true;
-            else removals.push(globRe(at));
-        }
-    }
-    return { dir, want: [...new Set(want)], unknown, removals };
+    const sdkExcludes = ["bin/**", "obj/**", "**/.*/**"].map((p) => globRe(inDir(dir, p)));
+    return {
+        dir,
+        want: uniq(want),
+        unknown: builds.some((b) => b.unread.length > 0) || reads.some((r) => r.unknown),
+        removals: [...sdkExcludes, ...reads.flatMap((r) => r.removals)],
+    };
 };
 
-/** Whether a file is compiled for sure: its project is known, every MSBuild file it reads was read, and nothing may take the file out. */
 export const compiled = (path: string, ctx: ModuleContext): boolean => {
     const p = projectOf(path, ctx);
     return !!p && !p.unknown && !p.removals.some((r) => r.test(path));

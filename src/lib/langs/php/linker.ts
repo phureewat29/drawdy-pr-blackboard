@@ -1,12 +1,10 @@
-/** PHP's linker: the shared file index (`anyfacts.ts`) with PHP's rule table (`rules.ts`), and a resolver of its own (`resolver.ts`), since PHP's names follow its namespaces, Composer's autoloader and its classes; what its names need is read by `wants.ts`. */
-
-import type { RulesLinker } from "../pack.ts";
+import type { RulesLinker } from "../../engine/pack.ts";
 import { PHP } from "./index.ts";
 import { PHP_RESOLVER } from "./resolver.ts";
 import { PHP_RULES } from "./rules.ts";
 import { phpWants } from "./wants.ts";
 
-/** The units query: tree-sitter-php 0.24.2's `queries/tags.scm`, copied unchanged. */
+// tree-sitter-php 0.24.2's `queries/tags.scm`, copied unchanged.
 const UNITS = String.raw`(namespace_definition
   name: (namespace_name) @name) @definition.module
 
@@ -49,7 +47,6 @@ const UNITS = String.raw`(namespace_definition
   name: (name) @name) @reference.call
 `;
 
-/** Read beside a changed file: the repository's root composer.json, where Composer's autoloader finds each class's file. */
 export const PHP_LINKER: RulesLinker = {
     kind: "rules",
     packs: [PHP],

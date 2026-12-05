@@ -1,18 +1,8 @@
 import { describe, expect, it } from "@jest/globals";
-import { testParse } from "../../../test/parser.ts";
-import { isGeneric, type GFile } from "../../anyfacts.ts";
-import { parsePatch } from "../../diff.ts";
-import { roleOf } from "../../language.ts";
-import { testCases } from "../../symbols.ts";
-
-const index = async (path: string, text: string): Promise<GFile> => {
-    const f = await testParse(path, text);
-    if (!f || !isGeneric(f)) throw new Error(`${path} wasn't read by a rule table`);
-    return f;
-};
-
-/** Each unit as `label lines`, from its first comment to its last line. */
-const units = (f: GFile) => f.units.map((u) => `${f.labels.get(u.id)} ${u.docLine}-${u.endLine}`);
+import { index, units } from "../../../test/rules.ts";
+import { parsePatch } from "../../board/diff.ts";
+import { roleOf } from "../../registry/language.ts";
+import { testCases } from "../../board/test-cases.ts";
 
 const WALLET = `#include <vector>
 

@@ -1,298 +1,295 @@
-/**
- * What a C# expression is: its static type, which tells overloads apart
- * (`exprType`), and what it is as a receiver (`valueOf`): a value of a
- * static type, or a type. A simple name is a local, a parameter or a local
- * function of the code around it, then a member of a type around it
- * (declared or inherited), then a type (C# spec 12.8.4). Expressions and
- * calls (`calls.ts`) resolve each other.
- */
+import { memoize } from "../../../vendor/es-toolkit.ts";
+import type { RulesBinding, RulesScope } from "../../engine/rule-table.ts";
+import { firstResult } from "../../core/lists.ts";
+import { lookup } from "../../core/maps.ts";
+import { cycleScope } from "../../core/memo.ts";
+import { child, closest, namedChildren, textOf, type Flat } from "../../engine/syntax.ts";
+import { scopesAround, type CFile, type CMember, type CType } from "./files.ts";
+import { memberLookup, soleMember, typesAround, type Lookup, type Via } from "./members.ts";
+import { argsOf, bare, conditionOf, genericOf, hasModifier, holdsDirective, isNameof, isVar, swallows, tight } from "./nodes.ts";
+import { binaryType, integerType, prefixType, realType, variable } from "./numeric.ts";
+import { methodOf, typeArgsOf, type ArgT, type Form } from "./overloads.ts";
+import { BOOL, staticType, STRING, UNTYPED, type SType } from "./static-types.ts";
+import { supersOf, typeAt, typeName, type TypeRes } from "./type-names.ts";
 
-import type { GBinding, GScope } from "../../anyfacts.ts";
-import { child, textOf } from "../../syntax.ts";
-import { callOf } from "./calls.ts";
-import type { CFile, CMember, CType } from "./files.ts";
-import { lookup, typesAround, type Lookup } from "./members.ts";
-import { bare, code, hasModifier, swallows, tight } from "./nodes.ts";
-import { BOOL, scopeOf, staticType, STRING, supersOf, typeAt, typeName, UNTYPED, type SType, type TypeRes } from "./types.ts";
-
-/** Caches `read` per file and node; a node asked for again while its value is being made gets `cycle`. */
-export const perNode = <V>(cycle: V, read: (cf: CFile, n: number) => V): ((cf: CFile, n: number) => V) => {
-    const cache = new WeakMap<CFile, Map<number, V>>();
-    return (cf, n) => {
-        let byNode = cache.get(cf);
-        if (!byNode) cache.set(cf, (byNode = new Map()));
-        if (byNode.has(n)) return byNode.get(n)!;
-        byNode.set(n, cycle);
-        const value = read(cf, n);
-        byNode.set(n, value);
-        return value;
-    };
+/** valueOf, exprType and callOf read one another across a cycle: one scope per program, the one each CFile holds. */
+const scopeOf = memoize((_: CFile["program"]) => cycleScope(), { cache: new WeakMap() });
+const perKey = <V>(cycle: V, make: (file: CFile, n: number) => V): ((file: CFile, n: number) => V) => {
+    const cacheOf = memoize((p: CFile["program"]) => scopeOf(p).perKey(cycle, make), { cache: new WeakMap() });
+    return (file, n) => cacheOf(file.program)(file, n);
 };
 
-/** What a simple name means at a node: a binding of the code around it, a member of a type around it (the levels found), a type, or nothing sure. */
-export type Meaning = { k: "local"; b: GBinding } | { k: "member"; T: CType; found: Lookup } | { k: "type"; res: TypeRes } | { k: "unknown" };
+/** What a simple name means at a node, in this order (C# spec 12.8.4): a binding of the code around it, a member of a type around it, a type. */
+type Meaning = { k: "local"; b: RulesBinding } | { k: "member"; T: CType; found: Lookup } | { k: "type"; res: TypeRes } | { k: "unknown" };
 const UNSURE: Meaning = { k: "unknown" };
 
+/** What a name means in one scope around it, or null when the search goes on outward. */
+const meaningIn = (s: RulesScope, name: string): Meaning | null => {
+    const bs = s.names.get(name) ?? [];
+    // A type parameter, which a type around declares before its members (C# spec 12.8.4); a primary constructor's parameter, which a member may hide or not.
+    if (bs.some((b) => b.kind === "type") || (s.kind === "class" && bs.length > 0)) return UNSURE;
+    if (s.kind === "class" || bs.length === 0) return null;
+    return bs.length === 1 ? { k: "local", b: bs[0] } : UNSURE;
+};
+
+/** Where the search for a member stops: the first type around whose lookup finds the name, or can't tell. */
+const typeAround = (cf: CFile, n: number, name: string): { T: CType; found: Lookup } | undefined =>
+    firstResult(typesAround(cf, n), (T) => {
+        const found = memberLookup(T, name, cf, n, "self");
+        return found.levels.length > 0 || !found.complete ? { T, found } : null;
+    });
+
 export const meaningOf = (cf: CFile, n: number, name: string): Meaning => {
-    for (let s: GScope | null = scopeOf(cf, n); s; s = s.parent) {
-        const bs = s.names.get(name) ?? [];
-        // A type parameter, which a type around declares before its members (C# spec 12.8.4); a primary constructor's parameter, which a member may hide or not.
-        if (bs.some((b) => b.kind === "type") || (s.kind === "class" && bs.length > 0)) return UNSURE;
-        if (s.kind === "class") continue;
-        // A local of a top-level statement too.
-        if (bs.length > 0) return bs.length === 1 ? { k: "local", b: bs[0] } : UNSURE;
-    }
-    for (const T of typesAround(cf, n)) {
-        const found = lookup(T, name, cf, n, "self", true);
-        if (found.levels.length > 0) return { k: "member", T, found };
-        if (!found.complete) return UNSURE;
-    }
-    return { k: "type", res: typeName(cf, n, name, 0) };
+    const local = firstResult(scopesAround(cf, n), (s) => meaningIn(s, name));
+    if (local) return local;
+    const hit = typeAround(cf, n, name);
+    if (!hit) return { k: "type", res: typeName(cf, n, name, 0) };
+    return hit.found.levels.length > 0 ? { k: "member", T: hit.T, found: hit.found } : UNSURE;
 };
 
 /** Statements whose pattern and out variables stay in scope after them, in their block. */
 const LEAKY: ReadonlySet<string> = new Set(["expression_statement", "local_declaration_statement", "if_statement", "return_statement", "throw_statement", "yield_statement"]);
 
-/** A primitive that is surely no constant: a variable's, a call's. */
-const variable = (s: SType): SType => (s.k === "prim" ? { k: "prim", name: s.name, variable: true } : s);
+const PATTERN_DECLARATIONS: ReadonlySet<string> = new Set(["declaration_pattern", "recursive_pattern", "declaration_expression"]);
 
-/** A binding's static type at a node: its written type, a `var`'s value's; a pattern's or an out variable's only where its statement keeps it in scope. A `const` local is a constant, any other a variable. */
-const bindingType = (cf: CFile, b: GBinding, at: number): SType => {
+const pastScope = (t: Flat, decl: number, at: number): boolean => {
+    if (!PATTERN_DECLARATIONS.has(t.type[decl])) return false;
+    const stmt = closest(t, decl, (x) => x <= 0 || t.type[x].endsWith("_statement"));
+    const inside = t.start[stmt] <= t.start[at] && t.end[at] <= t.end[stmt];
+    return !inside && !LEAKY.has(t.type[stmt]);
+};
+
+const bindingType = (cf: CFile, b: RulesBinding, at: number): SType => {
     const t = cf.t;
     const decl = t.parent[b.node];
-    if (["declaration_pattern", "recursive_pattern", "declaration_expression"].includes(t.type[decl])) {
-        let stmt = decl;
-        while (stmt > 0 && !t.type[stmt].endsWith("_statement")) stmt = t.parent[stmt];
-        const inside = t.start[stmt] <= t.start[at] && t.end[at] <= t.end[stmt];
-        if (!inside && !LEAKY.has(t.type[stmt])) return UNTYPED;
-    }
+    if (pastScope(t, decl, at)) return UNTYPED;
     const constant = t.type[decl] === "variable_declarator" && hasModifier(t, t.parent[t.parent[decl]], "const");
-    if (b.typeNode !== undefined) return constant ? staticType(cf, b.typeNode) : variable(staticType(cf, b.typeNode));
-    if (b.init !== undefined) return variable(exprType(cf, b.init));
+    if (b.typeNode >= 0) return constant ? staticType(cf, b.typeNode) : variable(staticType(cf, b.typeNode));
+    if (b.init >= 0) return variable(exprType(cf, b.init));
     return UNTYPED;
 };
 
-/** A member's static type as a value: a field's, a property's or a constant's written type, an enum member's enum; a method group or a type has none. */
-export const memberType = (m: CMember): SType => {
+const typeOfMember = (m: CMember): SType => {
     if (m.kind === "constant") return m.owner.kind === "enum" ? { k: "type", t: m.owner } : staticType(m.owner.file, m.type);
     return m.kind === "field" || m.kind === "property" || m.kind === "event" ? variable(staticType(m.owner.file, m.type)) : UNTYPED;
 };
 
-/** What an expression is as a receiver: a value of a static type, a type, or nothing sure. */
-export type Val = { k: "value"; type: SType; self: boolean } | { k: "type"; t: CType } | { k: "unknown" };
+type Val = { k: "value"; type: SType; self: boolean } | { k: "type"; t: CType } | { k: "unknown" };
 const NOTHING: Val = { k: "unknown" };
 
 const fromRes = (r: TypeRes): Val => (r.k === "type" ? { k: "type", t: r.t } : NOTHING);
 
-/** The one member a level of a lookup holds, a field's or a property's, or none. */
-const lone = (found: Lookup): CMember | null => {
-    const first = found.levels[0];
-    return first && !("lib" in first) && first.members.length === 1 ? first.members[0] : null;
+/** A generic nested type never names a bare name. */
+const memberVal = (x: CMember | undefined): Val => {
+    if (!x) return NOTHING;
+    if (x.kind !== "type") return { k: "value", type: typeOfMember(x), self: false };
+    return x.nested && x.arity === 0 ? { k: "type", t: x.nested } : NOTHING;
 };
 
-/** A member as a receiver: a value of its type, or the nested type it is (a generic one never names a bare name). */
-const memberVal = (x: CMember | null): Val => (!x ? NOTHING : x.kind === "type" ? (x.nested && x.arity === 0 ? { k: "type", t: x.nested } : NOTHING) : { k: "value", type: memberType(x), self: false });
+export const reach = (v: Val): { T: CType; via: Via } | null => {
+    if (v.k === "type") return { T: v.t, via: "type" };
+    return v.k === "value" && v.type.k === "type" ? { T: v.type.t, via: v.self ? "self" : "value" } : null;
+};
 
-export const valueOf: (cf: CFile, e: number) => Val = perNode(NOTHING, (cf, e) => {
+type ValRule = (cf: CFile, e: number) => Val;
+
+const nameVal: ValRule = (cf, e) => {
+    const m = meaningOf(cf, e, bare(textOf(cf.t, e)));
+    if (m.k === "local") return { k: "value", type: bindingType(cf, m.b, e), self: false };
+    if (m.k === "type") return fromRes(m.res);
+    return m.k === "member" ? memberVal(soleMember(m.found)) : NOTHING;
+};
+
+const memberAccessVal: ValRule = (cf, e) => {
     const t = cf.t;
-    switch (t.type[e]) {
-        case "this": {
-            const T = typesAround(cf, e)[0];
-            return T ? { k: "value", type: { k: "type", t: T }, self: true } : NOTHING;
-        }
-        case "identifier": {
-            const m = meaningOf(cf, e, bare(textOf(t, e)));
-            if (m.k === "local") return { k: "value", type: bindingType(cf, m.b, e), self: false };
-            if (m.k === "type") return fromRes(m.res);
-            return m.k === "member" ? memberVal(lone(m.found)) : NOTHING;
-        }
-        case "generic_name":
-        case "qualified_name":
-            return fromRes(typeAt(cf, e));
-        case "parenthesized_expression":
-            return valueOf(cf, code(t, e)[0] ?? -1);
-        case "member_access_expression": {
-            const q = child(t, e, "expression");
-            const nameNode = child(t, e, "name");
-            if (t.type[q] === "base" || t.type[nameNode] !== "identifier") return NOTHING;
-            const recv = valueOf(cf, q);
-            if (recv.k === "unknown") return NOTHING;
-            const T = recv.k === "type" ? recv.t : recv.type.k === "type" ? recv.type.t : null;
-            if (!T) return NOTHING;
-            return memberVal(lone(lookup(T, bare(textOf(t, nameNode)), cf, nameNode, recv.k === "type" ? "type" : recv.self ? "self" : "value", true)));
-        }
-        default: {
-            const type = exprType(cf, e);
-            return type.k === "unknown" ? NOTHING : { k: "value", type, self: false };
-        }
-    }
+    const q = child(t, e, "expression");
+    const nameNode = child(t, e, "name");
+    if (t.type[q] === "base" || t.type[nameNode] !== "identifier") return NOTHING;
+    const r = reach(valueOf(cf, q));
+    return r ? memberVal(soleMember(memberLookup(r.T, bare(textOf(t, nameNode)), cf, nameNode, r.via))) : NOTHING;
+};
+
+const typeVal: ValRule = (cf, e) => fromRes(typeAt(cf, e));
+
+const exprVal: ValRule = (cf, e) => {
+    const type = exprType(cf, e);
+    return type.k === "unknown" ? NOTHING : { k: "value", type, self: false };
+};
+
+const VALUE_OF = lookup<ValRule>({
+    this: (cf, e) => {
+        const T = typesAround(cf, e)[0];
+        return T ? { k: "value", type: { k: "type", t: T }, self: true } : NOTHING;
+    },
+    identifier: nameVal,
+    generic_name: typeVal,
+    qualified_name: typeVal,
+    parenthesized_expression: (cf, e) => valueOf(cf, namedChildren(cf.t, e)[0] ?? -1),
+    member_access_expression: memberAccessVal,
 });
 
-const INT_MAX = 2n ** 31n - 1n;
-const UINT_MAX = 2n ** 32n - 1n;
-const LONG_MAX = 2n ** 63n - 1n;
+export const valueOf: (cf: CFile, e: number) => Val = perKey(NOTHING, (cf, e) => (VALUE_OF(cf.t.type[e]) ?? exprVal)(cf, e));
 
-/** An integer literal's type and value (C# spec 6.4.5.3). */
-const integerType = (text: string): SType => {
-    const s = text.replace(/_/g, "").toLowerCase();
-    const suffix = /(ul|lu|u|l)$/.exec(s)?.[1] ?? "";
-    const digits = s.slice(0, s.length - suffix.length);
-    let v: bigint;
-    try {
-        v = BigInt(/^0[xb]/.test(digits) ? digits : digits.replace(/^0+(?=\d)/, ""));
-    } catch {
-        return UNTYPED;
-    }
-    const name = suffix === "" ? (v <= INT_MAX ? "int" : v <= UINT_MAX ? "uint" : v <= LONG_MAX ? "long" : "ulong") : suffix === "u" ? (v <= UINT_MAX ? "uint" : "ulong") : suffix === "l" ? (v <= LONG_MAX ? "long" : "ulong") : "ulong";
-    return v <= BigInt(Number.MAX_SAFE_INTEGER) ? { k: "prim", name, value: Number(v) } : { k: "prim", name };
+const calleeName = (t: Flat, fn: number): number => {
+    const x = t.type[fn] === "member_access_expression" ? child(t, fn, "name") : fn;
+    const id = t.type[x] === "generic_name" ? (namedChildren(t, x)[0] ?? -1) : x;
+    return t.type[id] === "identifier" ? id : -1;
 };
 
-const FLOATING = ["decimal", "double", "float"];
+type TypeRule = (cf: CFile, e: number) => SType;
 
-/** Binary numeric promotion (C# spec 12.4.7.3) of two primitives other than bool, nint and nuint. */
-const promoted = (a: string, b: string): string => {
-    for (const n of ["decimal", "double", "float", "ulong", "long"]) if (a === n || b === n) return n;
-    if (a === "uint" || b === "uint") return ["sbyte", "short", "int"].includes(a === "uint" ? b : a) ? "long" : "uint";
-    return "int";
+const literalType = (read: (text: string) => SType): TypeRule => (cf, e) => read(textOf(cf.t, e));
+const stringType = literalType((text) => (/u8$/i.test(text) ? UNTYPED : STRING));
+const firstChildType: TypeRule = (cf, e) => exprType(cf, namedChildren(cf.t, e)[0] ?? -1);
+const createdType: TypeRule = (cf, e) => variable(staticType(cf, child(cf.t, e, "type")));
+const fnType: TypeRule = () => ({ k: "fn" });
+const untyped: TypeRule = () => UNTYPED;
+
+const valueType: TypeRule = (cf, e) => {
+    const v = valueOf(cf, e);
+    return v.k === "value" ? v.type : UNTYPED;
 };
 
-/** A primitive's type after `+`, `-` or `~` and as a shift's left operand (C# spec 12.4.7.2). */
-const unaryPromoted = (a: string): string => (["sbyte", "byte", "short", "ushort", "char"].includes(a) ? "int" : a);
-
-/** A binary operator's result on primitives (C# spec 12.12): only where no user-defined operator can take part; a variable where an operand is one. */
-const binaryType = (op: string, a: SType, b: SType): SType => {
-    if (a.k !== "prim" || b.k !== "prim") {
-        const plain = (x: SType) => x.k === "prim" || x.k === "null" || (x.k === "lib" && x.name === "string");
-        return op === "+" && plain(a) && plain(b) && ((a.k === "lib" && a.name === "string") || (b.k === "lib" && b.name === "string")) ? STRING : UNTYPED;
-    }
-    const flag = (s: SType & { k: "prim" }): SType => (a.variable || b.variable ? { ...s, variable: true } : s);
-    if (["==", "!=", "<", ">", "<=", ">="].includes(op)) return BOOL;
-    if (a.name === "bool" || b.name === "bool") return a.name === b.name && ["&", "|", "^", "&&", "||"].includes(op) ? BOOL : UNTYPED;
-    if ([a.name, b.name].some((x) => x === "nint" || x === "nuint")) return UNTYPED;
-    if (op === "<<" || op === ">>" || op === ">>>") return FLOATING.includes(a.name) ? UNTYPED : flag({ k: "prim", name: unaryPromoted(a.name) });
-    if (["&", "|", "^"].includes(op) && (FLOATING.includes(a.name) || FLOATING.includes(b.name))) return UNTYPED;
-    return ["+", "-", "*", "/", "%", "&", "|", "^"].includes(op) ? flag({ k: "prim", name: promoted(a.name, b.name) }) : UNTYPED;
+const defaultType: TypeRule = (cf, e) => {
+    const ty = child(cf.t, e, "type");
+    const s: SType = ty >= 0 ? staticType(cf, ty) : { k: "default" };
+    return s.k === "prim" ? { k: "prim", name: s.name, value: 0 } : s;
 };
 
-/** A prefix operator's result: `+`, `-`, `~` and `!` on primitives, `++` and `--`; a literal's value carried for constant conversions. */
-const prefixType = (cf: CFile, e: number): SType => {
+const castType: TypeRule = (cf, e) => {
+    const s = staticType(cf, child(cf.t, e, "type"));
+    const inner = exprType(cf, child(cf.t, e, "value"));
+    if (s.k !== "prim") return s;
+    return inner.k === "prim" && inner.variable ? { k: "prim", name: s.name, variable: true } : { k: "prim", name: s.name };
+};
+
+const prefixedType: TypeRule = (cf, e) => {
     const t = cf.t;
-    const operand = code(t, e)[0] ?? -1;
-    const op = t.type[t.first[e]];
+    const operand = namedChildren(t, e)[0] ?? -1;
+    return prefixType(t.type[t.first[e]], exprType(cf, operand), t.type[operand] === "integer_literal" ? textOf(t, operand) : null);
+};
+
+const postfixedType: TypeRule = (cf, e) => {
+    const t = cf.t;
+    const operand = namedChildren(t, e)[0] ?? -1;
+    const op = t.type[t.next[operand]];
     const a = exprType(cf, operand);
-    if (a.k !== "prim") return UNTYPED;
-    if (op === "!") return a.name === "bool" ? BOOL : UNTYPED;
-    if (op === "++" || op === "--") return variable(a);
-    if ((op !== "-" && op !== "+" && op !== "~") || a.name === "bool" || a.name === "nint" || a.name === "nuint" || (op === "~" && FLOATING.includes(a.name))) return UNTYPED;
-    // `-2147483648` and `-9223372036854775808` are int's and long's least values (C# spec 6.4.5.3).
-    if (op === "-" && t.type[operand] === "integer_literal" && !/[ul]$|^0[xb]/i.test(textOf(t, operand))) {
-        const v = BigInt(textOf(t, operand).replace(/_/g, "").replace(/^0+(?=\d)/, "") || "0");
-        if (v === INT_MAX + 1n) return { k: "prim", name: "int", value: -2147483648 };
-        if (v === LONG_MAX + 1n) return { k: "prim", name: "long" };
-    }
-    if (op === "-" && a.name === "ulong") return UNTYPED;
-    const name = op === "-" && a.name === "uint" ? "long" : unaryPromoted(a.name);
-    const value = a.value === undefined || (op === "~" && name !== "int") ? undefined : op === "-" ? -a.value : op === "~" ? ~a.value : a.value;
-    return { k: "prim", name, ...(value !== undefined ? { value } : {}), ...(a.variable ? { variable: true as const } : {}) };
+    if (op === "!") return a;
+    return (op === "++" || op === "--") && a.k === "prim" ? variable(a) : UNTYPED;
 };
 
-/**
- * An expression's static type, where its form says it for sure: a literal
- * (a u8 string's and an interpolated one's are other types), `this`, a
- * creation, a cast, a variable's, a field's or a property's written type, a
- * method's written result, an operator on primitives. A target-typed form
- * (`new()`, `a ? b : c`, a switch, a collection, a tuple, `throw`) has
- * none: what it converts to isn't its natural type's.
- */
-export const exprType: (cf: CFile, e: number) => SType = perNode(UNTYPED, (cf, e) => {
+const invocationType: TypeRule = (cf, e) => {
     const t = cf.t;
-    if (e < 0) return UNTYPED;
-    switch (t.type[e]) {
-        case "integer_literal":
-            return integerType(textOf(t, e));
-        case "real_literal": {
-            // Its value where every real type keeps it: zero, or too large to round to zero (a float's least is 1.4e-45, a decimal's 1e-28).
-            const s = textOf(t, e).toLowerCase().replace(/_/g, "");
-            const value = Number(s.replace(/[fdm]$/, ""));
-            return { k: "prim", name: s.endsWith("f") ? "float" : s.endsWith("m") ? "decimal" : "double", ...(value === 0 || (Number.isFinite(value) && Math.abs(value) >= 1e-27) ? { value } : {}) };
-        }
-        case "character_literal":
-            return { k: "prim", name: "char" };
-        case "boolean_literal":
-            return BOOL;
-        case "null_literal":
-            return { k: "null" };
-        case "string_literal":
-        case "verbatim_string_literal":
-        case "raw_string_literal":
-            return /u8$/i.test(textOf(t, e)) ? UNTYPED : STRING;
-        case "default_expression": {
-            const ty = child(t, e, "type");
-            const s = ty >= 0 ? staticType(cf, ty) : { k: "default" as const };
-            return s.k === "prim" ? { k: "prim", name: s.name, value: 0 } : s;
-        }
-        case "this":
-        case "identifier":
-        case "member_access_expression": {
-            const v = valueOf(cf, e);
-            return v.k === "value" ? v.type : UNTYPED;
-        }
-        case "parenthesized_expression":
-        case "checked_expression":
-            return exprType(cf, code(t, e)[0] ?? -1);
-        case "cast_expression": {
-            const s = staticType(cf, child(t, e, "type"));
-            const inner = exprType(cf, child(t, e, "value"));
-            return s.k === "prim" ? { k: "prim", name: s.name, ...(inner.k === "prim" && inner.variable ? { variable: true as const } : {}) } : s;
-        }
-        // `x as T`, `x is T`: unless tree-sitter took a looser operator into them (`a ?? b as T`, `x is null || y`).
-        case "as_expression":
-            return tight(t, child(t, e, "left")) ? staticType(cf, child(t, e, "right")) : UNTYPED;
-        case "is_expression":
-            return tight(t, child(t, e, "left")) ? BOOL : UNTYPED;
-        case "is_pattern_expression":
-            return tight(t, child(t, e, "expression")) && !swallows(t, child(t, e, "pattern")) ? BOOL : UNTYPED;
-        case "object_creation_expression":
-        case "array_creation_expression":
-            return variable(staticType(cf, child(t, e, "type")));
-        case "lambda_expression":
-        case "anonymous_method_expression":
-            return { k: "fn" };
-        case "binary_expression":
-            return binaryType(t.type[child(t, e, "operator")], exprType(cf, child(t, e, "left")), exprType(cf, child(t, e, "right")));
-        case "prefix_unary_expression":
-            return prefixType(cf, e);
-        case "postfix_unary_expression": {
-            const op = t.type[t.next[code(t, e)[0] ?? -1] ?? -1];
-            const a = exprType(cf, code(t, e)[0] ?? -1);
-            return op === "!" ? a : (op === "++" || op === "--") && a.k === "prim" ? variable(a) : UNTYPED;
-        }
-        case "invocation_expression": {
-            const fn = child(t, e, "function");
-            if (t.type[fn] === "identifier" && textOf(t, fn) === "nameof") return STRING;
-            // `x?.M()`: M's result, or null.
-            if (t.type[fn] === "conditional_access_expression") return UNTYPED;
-            const name = calleeName(t, fn);
-            const m = name >= 0 ? callOf(cf, name) : null;
-            return m && m.kind === "method" ? variable(staticType(m.owner.file, m.type)) : UNTYPED;
-        }
-        default:
-            return UNTYPED;
-    }
+    const fn = child(t, e, "function");
+    if (isNameof(t, e)) return STRING;
+    // `x?.M()`: M's result, or null.
+    if (t.type[fn] === "conditional_access_expression") return UNTYPED;
+    const name = calleeName(t, fn);
+    const m = name >= 0 ? callOf(cf, name) : null;
+    return m && m.kind === "method" ? variable(staticType(m.owner.file, m.type)) : UNTYPED;
+};
+
+const EXPR_TYPE = lookup<TypeRule>({
+    integer_literal: literalType(integerType),
+    real_literal: literalType(realType),
+    character_literal: () => ({ k: "prim", name: "char" }),
+    boolean_literal: () => BOOL,
+    null_literal: () => ({ k: "null" }),
+    string_literal: stringType,
+    verbatim_string_literal: stringType,
+    raw_string_literal: stringType,
+    default_expression: defaultType,
+    this: valueType,
+    identifier: valueType,
+    member_access_expression: valueType,
+    parenthesized_expression: firstChildType,
+    checked_expression: firstChildType,
+    cast_expression: castType,
+    // `x as T`, `x is T`: unless tree-sitter took a looser operator into them (`a ?? b as T`, `x is null || y`).
+    as_expression: (cf, e) => (tight(cf.t, child(cf.t, e, "left")) ? staticType(cf, child(cf.t, e, "right")) : UNTYPED),
+    is_expression: (cf, e) => (tight(cf.t, child(cf.t, e, "left")) ? BOOL : UNTYPED),
+    is_pattern_expression: (cf, e) => (tight(cf.t, child(cf.t, e, "expression")) && !swallows(cf.t, child(cf.t, e, "pattern")) ? BOOL : UNTYPED),
+    object_creation_expression: createdType,
+    array_creation_expression: createdType,
+    lambda_expression: fnType,
+    anonymous_method_expression: fnType,
+    binary_expression: (cf, e) => binaryType(cf.t.type[child(cf.t, e, "operator")], exprType(cf, child(cf.t, e, "left")), exprType(cf, child(cf.t, e, "right"))),
+    prefix_unary_expression: prefixedType,
+    postfix_unary_expression: postfixedType,
+    invocation_expression: invocationType,
 });
 
-/** The name node an invocation's function ends in: `M`, `x.M`, `x?.M`, `M<T>`. */
-export const calleeName = (t: CFile["t"], fn: number): number => {
-    let x = fn;
-    if (t.type[x] === "member_access_expression") x = child(t, x, "name");
-    else if (t.type[x] === "conditional_access_expression") x = child(t, code(t, x).find((c) => t.type[c] === "member_binding_expression") ?? -1, "name");
-    if (x >= 0 && t.type[x] === "generic_name") x = code(t, x)[0] ?? -1;
-    return x >= 0 && t.type[x] === "identifier" ? x : -1;
-};
+/** Only where the form says it for sure: never a u8 or an interpolated string's (other types), nor a target-typed form's (`new()`, `a ? b : c`, a switch, a collection, a tuple, `throw`). */
+const exprType: (cf: CFile, e: number) => SType = perKey(UNTYPED, (cf, e) => (e < 0 ? UNTYPED : (EXPR_TYPE(cf.t.type[e]) ?? untyped)(cf, e)));
 
-/** `base` in a type: its base class. */
 export const baseOf = (cf: CFile, n: number): CType | null => {
     const T = typesAround(cf, n)[0];
     const b = T ? supersOf(T).base : null;
     return b && !("lib" in b) ? b : null;
 };
+
+const takesAnyType = (t: Flat, expr: number): boolean => {
+    if (t.type[expr] === "declaration_expression") return isVar(t, child(t, expr, "type"));
+    return t.type[expr] === "identifier" && textOf(t, expr) === "_";
+};
+
+const argType = (cf: CFile, expr: number): SType => (cf.t.type[expr] === "declaration_expression" ? staticType(cf, child(cf.t, expr, "type")) : exprType(cf, expr));
+
+export const argTypes = (cf: CFile, list: number): ArgT[] => {
+    const t = cf.t;
+    return argsOf(t, list).map((a) => {
+        const anyOut = a.mod === "out" && takesAnyType(t, a.expr);
+        return { type: anyOut ? UNTYPED : argType(cf, a.expr), mod: a.mod, name: a.name, anyOut, handler: /\$@?"|@\$"/.test(textOf(t, a.expr)) };
+    });
+};
+
+type Target = { call: number; found: Lookup; form: Form };
+
+const boundLocally = (cf: CFile, n: number, name: string): boolean => scopesAround(cf, n).some((s) => (s.names.get(name) ?? []).some((b) => b.kind !== "type"));
+
+const bareTarget = (cf: CFile, n: number, call: number, name: string): Target | null => {
+    if (boundLocally(cf, n, name)) return null;
+    const hit = typeAround(cf, n, name);
+    return hit && hit.found.levels.length > 0 ? { call, found: hit.found, form: "bare" } : null;
+};
+
+const memberCall = (t: Flat, e: number): { call: number; recv: number } | null => {
+    const p = t.parent[e];
+    if (t.type[p] === "member_access_expression") return { call: t.parent[p], recv: child(t, p, "expression") };
+    if (t.type[p] !== "member_binding_expression") return null;
+    const cond = t.parent[p];
+    return { call: t.parent[cond], recv: t.type[cond] === "conditional_access_expression" ? conditionOf(t, cond) : -1 };
+};
+
+const receiverForm = (cf: CFile, recv: number): { T: CType; form: Form } | null => {
+    const t = cf.t;
+    if (t.type[recv] === "base") {
+        const T = baseOf(cf, recv);
+        return T ? { T, form: "base" } : null;
+    }
+    const r = reach(valueOf(cf, recv));
+    if (!r) return null;
+    if (r.via === "type") return { T: r.T, form: "type" };
+    // `Color.M()` where Color is a value of a type named Color: either may be meant (C# spec 12.8.7.2).
+    return { T: r.T, form: t.type[recv] === "identifier" && bare(textOf(t, recv)) === r.T.name ? "both" : "value" };
+};
+
+const VIA: Record<Form, Via> = { bare: "self", base: "self", type: "type", value: "value", both: "value" };
+
+const memberTarget = (cf: CFile, n: number, e: number, name: string): Target | null => {
+    const at = memberCall(cf.t, e);
+    if (!at || cf.t.type[at.call] !== "invocation_expression" || at.recv < 0) return null;
+    const r = receiverForm(cf, at.recv);
+    return r ? { call: at.call, found: memberLookup(r.T, name, cf, n, VIA[r.form]), form: r.form } : null;
+};
+
+export const callOf: (cf: CFile, nameNode: number) => CMember | null = perKey(null, (cf, n) => {
+    const t = cf.t;
+    const e = genericOf(t, n);
+    const targs = typeArgsOf(cf, e !== n ? e : -1);
+    const name = bare(textOf(t, n));
+    const target = t.type[t.parent[e]] === "invocation_expression" ? bareTarget(cf, n, t.parent[e], name) : memberTarget(cf, n, e, name);
+    if (!target) return null;
+    const list = child(t, target.call, "arguments");
+    return holdsDirective(t, list) ? null : methodOf(cf, n, target.found, argTypes(cf, list), targs, target.form);
+});

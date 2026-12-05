@@ -1,13 +1,11 @@
-/** C#'s linker: the shared file index (`anyfacts.ts`) with C#'s rule table (`rules.ts`), and a resolver of its own (`resolver.ts`), since C#'s names follow the C# spec; what its names need is read by `wants.ts`, beside the project file above a changed file. */
-
-import type { RulesLinker } from "../pack.ts";
+import type { RulesLinker } from "../../engine/pack.ts";
 import { CSHARP } from "./index.ts";
 import { projectCandidates } from "./msbuild.ts";
 import { CSHARP_RESOLVER } from "./resolver.ts";
 import { CSHARP_RULES, isUsing } from "./rules.ts";
 import { csharpWants } from "./wants.ts";
 
-/** tree-sitter-c-sharp 0.23.5's `queries/tags.scm`, copied unchanged; the rule table adds the survey's declarations (`extraUnits`). */
+// tree-sitter-c-sharp 0.23.5's `queries/tags.scm`, copied unchanged; the rule table's `extraUnits` adds what it misses.
 const TAGS = String.raw`(class_declaration name: (identifier) @name) @definition.class
 
 (class_declaration (base_list (_) @name)) @reference.class
@@ -32,7 +30,6 @@ const TAGS = String.raw`(class_declaration name: (identifier) @name) @definition
 
 (namespace_declaration name: (identifier) @name) @module
 `;
-
 
 export const CSHARP_LINKER: RulesLinker = {
     kind: "rules",
