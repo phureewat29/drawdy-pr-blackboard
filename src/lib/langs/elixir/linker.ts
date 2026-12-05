@@ -1,6 +1,4 @@
-/** Elixir's linker: the shared file index (`anyfacts.ts`) with Elixir's rule table (`rules.ts`), and a resolver of its own (`resolver.ts`), since a call names a function by module, name and arity; what its names need is read by `wants.ts`. */
-
-import type { RulesLinker } from "../pack.ts";
+import type { RulesLinker } from "../../engine/pack.ts";
 import { ELIXIR } from "./index.ts";
 import { ELIXIR_RESOLVER } from "./resolver.ts";
 import { ELIXIR_RULES } from "./rules.ts";

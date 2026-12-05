@@ -1,11 +1,6 @@
-/**
- * The file kinds a card shows whole, with no declarations to find: styles,
- * markup, data, docs, shell scripts and SQL. Each is a pack for its
- * extensions and colours; one that grows line patterns or a linker moves to
- * a folder of its own.
- */
+/** File kinds a card shows whole: no declarations to find. */
 
-import type { LanguagePack } from "./pack.ts";
+import type { LanguagePack } from "../../engine/pack.ts";
 
 const hashComments = /^\s*#(?!\[)/;
 
@@ -27,7 +22,6 @@ const sql: LanguagePack = {
     lines: { comments: /^\s*--/ },
 };
 
-/** Markdown shows as plain text. */
 export const FORMATS: readonly LanguagePack[] = [
     { id: "css", name: "CSS", extensions: ["css", "scss", "less"], highlight: { blocks: true } },
     { id: "html", name: "HTML", extensions: ["html", "xml", "svg"] },

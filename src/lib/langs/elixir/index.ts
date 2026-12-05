@@ -1,8 +1,5 @@
-/** Elixir: linked by its rule table and a resolver of its own (`linker.ts`); a function's card is named for its module, `URL.validate()`. */
+import type { CaseRule, LanguagePack } from "../../engine/pack.ts";
 
-import type { CaseRule, LanguagePack } from "../pack.ts";
-
-/** ExUnit's `test "…" do` and `describe "…" do`. */
 const exUnitCase: CaseRule = (line) => {
     const m = /^\s*(test|describe)\s+"((?:[^"\\]|\\.)+)"/.exec(line);
     return m ? { name: m[2], group: m[1] === "describe" } : undefined;

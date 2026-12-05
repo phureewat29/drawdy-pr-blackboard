@@ -1,18 +1,11 @@
 import { describe, expect, it } from "@jest/globals";
-import { testParse } from "../../../test/parser.ts";
-import { isGeneric, type GFile } from "../../anyfacts.ts";
-import { parsePatch } from "../../diff.ts";
-import { grammarOf, languageOf, roleOf } from "../../language.ts";
-import { changedSymbols, testCases } from "../../symbols.ts";
-
-const index = async (path: string, text: string): Promise<GFile> => {
-    const f = await testParse(path, text);
-    if (!f || !isGeneric(f)) throw new Error(`${path} wasn't read by a rule table`);
-    return f;
-};
-
-/** Each unit as `label lines`, from its first comment to its last line. */
-const units = (f: GFile) => f.units.map((u) => `${f.labels.get(u.id)} ${u.docLine}-${u.endLine}`);
+import { testFacts } from "../../../test/parser.ts";
+import { present } from "../../../test/result.ts";
+import { index, units } from "../../../test/rules.ts";
+import { parsePatch } from "../../board/diff.ts";
+import { grammarOf, languageOf, roleOf } from "../../registry/language.ts";
+import { lineChanges } from "../../board/review/changes.ts";
+import { testCases } from "../../board/test-cases.ts";
 
 /** Plain members after a sample, so its few errors stay under the share the parser is trusted with. */
 const filler = Array.from({ length: 30 }, (_, i) => `  def filler${i}(x: Int): Int =\n    x + ${i}\n`).join("\n");
@@ -92,15 +85,15 @@ describe("Scala's units", () => {
 
     it("end an indented body at its last token or its `end` marker, not at the comment or blank lines after it, which go to the next declaration", async () => {
         const f = await index("Task.scala", TASK);
-        const run = f.units.find((u) => u.name === "run")!;
-        const evaluate = f.units.find((u) => u.name === "evaluate")!;
+        const run = present(f.units.find((u) => u.name === "run"), "the unit run");
+        const evaluate = present(f.units.find((u) => u.name === "evaluate"), "the unit evaluate");
         expect([evaluate.endLine, run.docLine, run.startLine]).toEqual([15, 17, 18]);
     });
 
     it("make no unit of a local val or def, an object expression's member, an enum case, a class parameter or a package clause, and read nothing a name could link", async () => {
         const f = await index("Task.scala", TASK);
         const names = f.units.map((u) => u.name);
-        for (const name of ["inner", "start", "elapsed", "Ok", "Failed", "deps", "mill"]) expect([name, names.includes(name)]).toEqual([name, false]);
+        expect(["inner", "start", "elapsed", "Ok", "Failed", "deps", "mill"].filter((name) => names.includes(name))).toEqual([]);
         expect(f.units.filter((u) => u.name === "run")).toHaveLength(1);
         expect([f.sites, f.imports, f.scopes.length]).toEqual([[], [], 1]);
     });
@@ -120,10 +113,10 @@ describe("Scala's units", () => {
     it("leave a file the parser can't trust to the line patterns", async () => {
         // The grammar reads no `given … with { … }` in braces.
         const text = "object Ord {\n  given Ordering[Int] with {\n    def compare(a: Int, b: Int) = a - b\n  }\n}\n";
-        expect(await testParse("Ord.scala", text)).toBeNull();
-        const { symbols } = changedSymbols("Ord.scala", "scala", text.split("\n"), parsePatch("@@ -3,1 +3,1 @@\n-    def compare(a: Int, b: Int) = b - a\n+    def compare(a: Int, b: Int) = a - b"));
+        expect(await testFacts("Ord.scala", text)).toBeNull();
+        const { symbols } = lineChanges("Ord.scala", "scala", text.split("\n"), parsePatch("@@ -3,1 +3,1 @@\n-    def compare(a: Int, b: Int) = b - a\n+    def compare(a: Int, b: Int) = a - b"));
         // The patterns see no given, so its method is the object's; a closing brace ends a declaration's lines.
-        expect(symbols.map((s) => `${s.label} ${s.start}-${s.end}`)).toEqual(["Ord.compare() 3-4"]);
+        expect(symbols.map((s) => `${s.cardName} ${s.start}-${s.end}`)).toEqual(["Ord.compare() 3-4"]);
     });
 });
 

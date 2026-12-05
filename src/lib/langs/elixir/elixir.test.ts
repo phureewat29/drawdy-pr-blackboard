@@ -1,51 +1,33 @@
 import { describe, expect, it } from "@jest/globals";
-import { testParse } from "../../../test/parser.ts";
-import { isGeneric, type GFile } from "../../anyfacts.ts";
-import { resolveAny } from "../../anylink.ts";
-import { roleOf } from "../../language.ts";
-import { rulesOf } from "../../linking.ts";
+import { links as linksOf, parse, targets as targetsOf, units, type Files, type Reading } from "../../../test/rules.ts";
+import { invariant } from "../../../vendor/es-toolkit.ts";
+import { roleOf } from "../../registry/language.ts";
 import { ELIXIR } from "./index.ts";
 import { underscore } from "./names.ts";
-import { mixFolders } from "./resolver.ts";
+import { mixFolders } from "./mix.ts";
 
-const parse = async (files: Record<string, string>): Promise<GFile[]> => {
-    const parsed: GFile[] = [];
-    for (const [path, text] of Object.entries(files)) {
-        const f = await testParse(path, text);
-        if (f && isGeneric(f)) parsed.push(f);
-    }
-    return parsed;
-};
+/** The files given are all there is, in a Mix project at the root unless a `mix.exs` nearer says otherwise. */
+const asGiven = (files: Files): Reading => ({ exists: (path) => path in files || path === "mix.exs" });
 
-/** Every reference the files make that resolves, as `path:line ref card`. */
-const links = async (files: Record<string, string>): Promise<string[]> => {
-    const parsed = await parse(files);
-    const labels = new Map(parsed.flatMap((f) => [...f.labels]));
-    const refs = resolveAny(parsed, (f) => rulesOf(f.path)!.resolver, (path) => files[path]);
-    return refs.flatMap((r) => r.units.map((u) => `${r.path}:${r.line} ${r.ref} ${labels.get(u.id)}`));
-};
-
-/** Every reference the files make that resolves, as `path:line target-path:line`. */
-const targets = async (files: Record<string, string>): Promise<string[]> => {
-    const refs = resolveAny(await parse(files), (f) => rulesOf(f.path)!.resolver, (path) => files[path]);
-    return refs.flatMap((r) => r.units.map((u) => `${r.path}:${r.line} ${u.path}:${u.nameLine}`));
-};
+const links = (files: Files): Promise<string[]> => linksOf(files, asGiven(files));
 
 /** As `links`, the way a board reads: a path not given is missing. */
-const boardLinks = async (files: Record<string, string>): Promise<string[]> => {
-    const parsed = await parse(files);
-    const labels = new Map(parsed.flatMap((f) => [...f.labels]));
-    const refs = resolveAny(parsed, (f) => rulesOf(f.path)!.resolver, (path) => files[path], (path) => path in files);
-    return refs.flatMap((r) => r.units.map((u) => `${r.path}:${r.line} ${r.ref} ${labels.get(u.id)}`));
-};
+const boardLinks = (files: Files): Promise<string[]> => linksOf(files, { exists: (path) => path in files });
 
-/** The references of one file, as `line ref card`. */
 const linksIn = async (path: string, files: Record<string, string>): Promise<string[]> => (await links(files)).filter((l) => l.startsWith(`${path}:`)).map((l) => l.slice(path.length + 1));
 
-/** A module's source: `defmodule name do … end`, its lines indented. */
 const mod = (name: string, ...lines: string[]) => `defmodule ${name} do\n${lines.map((l) => `  ${l}`).join("\n")}\nend\n`;
 
 const URL_EX = mod("App.URL", "def check(p), do: p", "def check(p, opts), do: {p, opts}", "defp hidden(p), do: p", "defmacro m(x), do: x", "defguard is_ok(x) when is_integer(x)");
+
+const ENV_MIX = mod("App.MixProject", "use Mix.Project", "def project, do: [app: :app, elixirc_paths: elixirc_paths(Mix.env())]", 'defp elixirc_paths(:test), do: ["lib", "test/support"]', 'defp elixirc_paths(:dev), do: ["lib", "dev"]', 'defp elixirc_paths(_), do: ["lib"]');
+
+const FAKE_ASSERT = mod("App.FakeAssert", "defmacro assert(expr), do: Macro.escape(expr)");
+
+const quoted = (head: string, ...lines: string[]) => [`${head} do`, "  quote do", ...lines.map((l) => `    ${l}`), "  end", "end"];
+
+const caseTemplateLinks = (use: string, ...body: string[]) =>
+    linksIn("test/x_test.exs", { "mix.exs": ENV_MIX, "lib/app/fake_assert.ex": FAKE_ASSERT, "lib/app/helpers.ex": mod("App.Helpers", "def h(x), do: x"), "test/support/app_case.ex": mod("App.Case", "use ExUnit.CaseTemplate", ...body), "test/x_test.exs": mod("XTest", use, "def helper(x), do: x", 'test "t" do', "  assert helper(1)", "end") });
 
 describe("Elixir's units", () => {
     it("are modules, protocols and implementations, and functions named for their module, consecutive clauses of a name one unit", async () => {
@@ -53,12 +35,12 @@ describe("Elixir's units", () => {
             "lib/a.ex":
                 "defmodule A.B do\n  @doc \"Gets.\"\n  def get(k), do: get(k, nil)\n  def get(k, d), do: {k, d}\n  defp other, do: 1\n  def get(k, d, e), do: {k, d, e}\n  defmodule Inner do\n    defmacro m(x), do: x\n  end\nend\n\ndefprotocol P do\n  def size(x)\nend\n\ndefimpl P, for: List do\n  def size(l), do: length(l)\nend\n",
         });
-        expect(f.units.map((u) => `${f.labels.get(u.id)} ${u.docLine}-${u.endLine}`)).toEqual(["defmodule A.B 1-10", "B.get() 3-4", "B.other() 5-5", "B.get() 6-6", "defmodule Inner 7-9", "Inner.m() 8-8", "defprotocol P 12-14", "P.size() 13-13", "defimpl P for List 16-18", "size() 17-17"]);
+        expect(units(f)).toEqual(["defmodule A.B 1-10", "B.get() 3-4", "B.other() 5-5", "B.get() 6-6", "defmodule Inner 7-9", "Inner.m() 8-8", "defprotocol P 12-14", "P.size() 13-13", "defimpl P for List 16-18", "size() 17-17"]);
     });
 
     it("leave out definitions inside a function, as other languages' do", async () => {
         const [f] = await parse({ "lib/a.ex": mod("A", "def run do", "  defmodule Tmp do", "    def x, do: 1", "  end", "end") });
-        expect(f.units.map((u) => f.labels.get(u.id))).toEqual(["defmodule A", "A.run()"]);
+        expect(f.units.map((u) => f.cardNames.get(u.id))).toEqual(["defmodule A", "A.run()"]);
     });
 });
 
@@ -127,17 +109,18 @@ describe("Elixir's remote calls", () => {
     it("give a module its name's own unit when an alias doesn't name it (`__MODULE__.Config`, an atom), so its functions never join the module's around it", async () => {
         const files = { "lib/a.ex": mod("A", "def new(x), do: x", "defmodule __MODULE__.Config do", "  def new(x), do: x", "end", "defmodule :\"Elixir.A.Raw\" do", "  def new(x), do: x", "end"), "lib/u.ex": mod("U", "def run(x), do: {A.new(x), A.Config.new(x)}") };
         const [f] = await parse({ "lib/a.ex": files["lib/a.ex"] });
-        expect(f.units.map((u) => `${f.labels.get(u.id)} ${u.nameLine}`)).toEqual(["defmodule A 1", "A.new() 2", "defmodule __MODULE__.Config 3", "Config.new() 4", 'defmodule :"Elixir.A.Raw" 6', "new() 7"]);
+        expect(f.units.map((u) => `${f.cardNames.get(u.id)} ${u.nameLine}`)).toEqual(["defmodule A 1", "A.new() 2", "defmodule __MODULE__.Config 3", "Config.new() 4", 'defmodule :"Elixir.A.Raw" 6', "new() 7"]);
         expect(await linksIn("lib/u.ex", files)).toEqual(["2 call A.new()", "2 call Config.new()"]);
     });
 
     it("reach a nested module's alias in its body wherever it stands, and know no such name after it outside a statement", async () => {
-        const found = await targets({
+        const files = {
             "lib/lib/other.ex": mod("Lib.Other", "def x, do: 1"),
             "lib/sample.ex": mod("Sample", "def foo, do: 1", "def bar, do: 2"),
             "test/a_test.exs": mod("ATest", "use ExUnit.Case", "alias Lib.Other", "test \"y\" do", "  {:module, _, _, _} = defmodule Sample do", "    def foo, do: Sample.bar()", "    def bar, do: 1", "  end", "  Other.x()", "  Sample.foo()", "end"),
-        });
-        expect(found.filter((l) => l.startsWith("test/"))).toEqual(["test/a_test.exs:6 test/a_test.exs:7", "test/a_test.exs:9 lib/lib/other.ex:2"]);
+        };
+        const found = await targetsOf(files, asGiven(files));
+        expect(found.filter((l) => l.startsWith("test/"))).toEqual(["test/a_test.exs:6 call test/a_test.exs:7", "test/a_test.exs:9 call lib/lib/other.ex:2"]);
     });
 
     it("know no name after an alias in parentheses or arguments, which may reach the code after them", async () => {
@@ -166,6 +149,11 @@ describe("Elixir's remote calls", () => {
             "lib/c.ex": mod("C", "def a(x) do", "  alias N, as: M", "  if x do", "    alias N, as: Q", "    Q.f(x)", "  else", "    Q.f(x)", "  end", "  Q.f(x)", "  M.f(x)", "end", "def b(x), do: M.f(x)"),
         });
         expect(found).toEqual(["6 call N.f()", "11 call N.f()"]);
+    });
+
+    it("read a directive in an attribute's value (`@mod alias(Foo.Bar)`) as reaching on: its name is unknown after it", async () => {
+        const found = await linksIn("lib/m.ex", { "lib/bar.ex": mod("Bar", "def go, do: :top"), "lib/foo/bar.ex": mod("Foo.Bar", "def go, do: :nested"), "lib/m.ex": mod("M", "@mod alias(Foo.Bar)", "def run, do: Bar.go()") });
+        expect(found).toEqual([]);
     });
 });
 
@@ -207,6 +195,92 @@ describe("Elixir and `use`", () => {
         // An Erlang module's import imports nothing of an Elixir module.
         expect(await run("import N", "import :lists")).toEqual(["4 call N.f()"]);
         expect(await run("import N", "require Something")).toEqual(["4 call N.f()"]);
+    });
+
+    it("take a `use` as harmless only where its `__using__` returns a quote of directives, definitions, attributes and calls of functions read; not a macro's call", async () => {
+        const run = (using: string) =>
+            linksIn("test/x_test.exs", {
+                "lib/app/imports.ex": mod("App.Imports", "defmacro setup_imports, do: quote(do: import(ExUnit.Assertions, except: [assert: 1]))", "def register(_mod), do: :ok"),
+                "lib/app/helpers.ex": mod("App.Helpers", "defmacro __using__(_) do", "  quote do", "    require App.Imports", `    ${using}`, "  end", "end"),
+                "test/x_test.exs": mod("XTest", "use ExUnit.Case", "use App.Helpers", "def helper(x), do: x", "test \"t\" do", "  assert helper(1)", "end"),
+            });
+        expect(await run("App.Imports.setup_imports()")).toEqual([]);
+        expect(await run("App.Imports.register(__MODULE__)")).toEqual(["6 call XTest.helper()"]);
+    });
+
+    it("read Kernel's operators and names as Kernel's after a `use` of a module read, but those its quotes leave out (`import Kernel, except:`)", async () => {
+        const plus = mod("Plus", "defmacro __using__(_) do", "  quote do", "    import Kernel, except: [+: 2]", "    import Plus", "  end", "end", "defmacro {name, meta, args} + right, do: {name, meta, args ++ [right]}");
+        const m = mod("M", "use Plus", "def f(a), do: a", "def f(a, b), do: {a, b}", "def run(x), do: f(x) + 1", "def other(x), do: f(x) - 1");
+        expect(await linksIn("lib/m.ex", { "lib/plus.ex": plus, "lib/m.ex": m })).toEqual(["6 call M.f()"]);
+        const sized = mod("Sized", "defmacro __using__(_), do: quote(do: import(Kernel, except: [size: 1]))");
+        const n = mod("N", "use Sized", "def f(a), do: a", "def run(x), do: put_elem({1}, 0, f(x))", "def run2(x), do: size(f(x))");
+        expect(await linksIn("lib/n.ex", { "lib/sized.ex": sized, "lib/n.ex": n })).toEqual(["4 call N.f()"]);
+    });
+
+    it("take no name in full from the project's namespace that a `use` read in scope aliases", async () => {
+        const found = await linksIn("lib/accounts/web.ex", {
+            "mix.exs": mod("Accounts.MixProject", "use Mix.Project", "def project, do: [app: :accounts]"),
+            "lib/my_lib.ex": mod("MyLib", "defmacro __using__(_), do: quote(do: alias(MyLib.Accounts))"),
+            "lib/accounts/user.ex": mod("Accounts.User", "def get(id), do: id"),
+            "lib/my_lib/accounts/user.ex": mod("MyLib.Accounts.User", "def get(id), do: id"),
+            "lib/accounts/web.ex": mod("Accounts.Web", "use MyLib", "def show(id), do: Accounts.User.get(id)"),
+        });
+        expect(found).toEqual([]);
+    });
+
+    it("read a case template's `using` blocks: each line a directive naming its module as written, its options one literal keyword list; one in an `if`, or two that differ, leave ExUnit's names unknown", async () => {
+        expect(await caseTemplateLinks("use App.Case", ...quoted("using opts", "import App.FakeAssert, only: []", "import App.Helpers"))).toEqual(["5 call XTest.helper()"]);
+        expect(await caseTemplateLinks("use App.Case", ...quoted("using", "import ExUnit.Assertions, [except: [assert: 1]]", "import App.FakeAssert"))).toEqual([]);
+        expect(await caseTemplateLinks("use App.Case, except: [assert: 1]", ...quoted("using opts", "import ExUnit.Assertions, unquote(opts)", "import App.FakeAssert"))).toEqual([]);
+        expect(await caseTemplateLinks("use App.Case", "if true do", ...quoted("using", "import ExUnit.Assertions, except: [assert: 1]", "import App.FakeAssert"), "end")).toEqual([]);
+        expect(await caseTemplateLinks("use App.Case", ...quoted("using", "alias ExUnit.Assertions, as: A", "import A, except: [assert: 1]", "import App.FakeAssert"))).toEqual([]);
+        expect(await caseTemplateLinks("use App.Case", ...quoted("using", "import ExUnit.Assertions, only: :sigils", "import App.FakeAssert"))).toEqual([]);
+        expect(await caseTemplateLinks("use App.Case", ...quoted("using", "import App.Helpers"), ...quoted("using", "import ExUnit.Assertions, except: [assert: 1]", "import App.FakeAssert"))).toEqual([]);
+    });
+
+    it("read a `use` in a quote the same way, and a `__using__` that calls the function the atom a `use` passes names (Phoenix's `use MyAppWeb, :live_view`), splicing the quotes of the module's own functions", async () => {
+        const web = mod("AppWeb", ...quoted("def helpers", "unquote(more())"), ...quoted("defp more", "import App.Helpers", "import Phoenix.VerifiedRoutes, only: :sigils", "alias Phoenix.LiveView.JS"), ...quoted("def bad", "import ExUnit.Assertions, except: [assert: 1]", "import App.FakeAssert"), ...quoted("def pipeless", "use Phoenix.LiveView", "import Kernel, except: [|>: 2]"), "defmacro __using__(which) when is_atom(which) do", "  apply(__MODULE__, which, [])", "end");
+        const conn = (which: string) => linksIn("test/x_test.exs", { "mix.exs": ENV_MIX, "lib/app/fake_assert.ex": FAKE_ASSERT, "lib/app/helpers.ex": mod("App.Helpers", "def h(x), do: x"), "lib/app_web.ex": web, "test/support/app_case.ex": mod("App.Case", "use ExUnit.CaseTemplate", ...quoted("using", `use AppWeb, ${which}`)), "test/x_test.exs": mod("XTest", "use App.Case", "def helper(x), do: x", 'test "t" do', "  assert helper(1)", "end") });
+        expect(await conn(":helpers")).toEqual(["5 call XTest.helper()"]);
+        expect(await conn(":bad")).toEqual([]);
+        const live = (which: string) => linksIn("lib/app_web/page_live.ex", { "lib/app/helpers.ex": mod("App.Helpers", "def h(x), do: x"), "lib/app_web.ex": web, "lib/app_web/page_live.ex": mod("AppWeb.PageLive", `use AppWeb, ${which}`, "def f(x), do: x", "def run(x), do: x |> f()") });
+        expect(await live(":helpers")).toEqual(["4 call PageLive.f()"]);
+        expect(await live(":pipeless")).toEqual([]);
+        expect(await live(":other")).toEqual([]);
+    });
+
+    it("know nothing of Kernel after a `use` read whose quote calls a macro, makes a directive through an alias it set, or holds anything but data in an attribute or a function's argument", async () => {
+        const m = mod("M", "use Outer", "def f(a), do: a", "def f(a, b), do: {a, b}", "def run(x), do: f(x) + 1", "def other(x), do: f(x) - 1");
+        const plus = mod("Plus", ...quoted("defmacro __using__(_)", "import Kernel, except: [+: 2]", "import Plus"), "defmacro {name, meta, args} + right, do: {name, meta, args ++ [right]}");
+        expect(await linksIn("lib/m.ex", { "lib/plus.ex": plus, "lib/outer.ex": mod("Outer", "defmacro __using__(_), do: quote(do: use(Plus))"), "lib/m.ex": m })).toEqual(["6 call M.f()"]);
+        const ops = mod("PlusOps", ...quoted("defmacro setup", "import Kernel, except: [+: 2]", "import PlusOps"), "def register(_mod, _opts), do: :ok", "defmacro {name, meta, args} + right, do: {name, meta, args ++ [right]}");
+        const outer = (...lines: string[]) => ({ "lib/plus_ops.ex": ops, "lib/outer.ex": mod("Outer", ...quoted("defmacro __using__(opts)", "require PlusOps", ...lines)), "lib/m.ex": m });
+        expect(await linksIn("lib/m.ex", outer("PlusOps.setup()"))).toEqual([]);
+        expect(await linksIn("lib/m.ex", outer("alias Kernel, as: K", "import K, except: [+: 2]", "import PlusOps"))).toEqual([]);
+        expect(await linksIn("lib/m.ex", outer("@opts unquote(opts)"))).toEqual([]);
+        expect(await linksIn("lib/m.ex", outer("import Kernel, only: :sigils"))).toEqual([]);
+        expect(await linksIn("lib/m.ex", outer("import PlusOps, only: unquote(opts)"))).toEqual([]);
+        expect(await linksIn("lib/m.ex", outer("PlusOps.register(__MODULE__, unquote(opts))"))).toEqual([]);
+        expect(await linksIn("lib/m.ex", outer("PlusOps.register(__MODULE__, [])", "Module.register_attribute(__MODULE__, :x, accumulate: true)", "@opts [a: 1]", "message = \"data\""))).toEqual(["5 call M.f()", "6 call M.f()"]);
+        // A `use` in the module itself may define its `__using__`.
+        expect(await linksIn("lib/m.ex", { "lib/outer.ex": mod("Outer", "use Unread", "defmacro __using__(_), do: quote(do: import(Outer))"), "lib/m.ex": m })).toEqual([]);
+        // An import of a module that can't be named may be Kernel's.
+        expect(await linksIn("lib/m.ex", { "lib/plus.ex": plus, "lib/m.ex": mod("M", 'import :"Elixir.Kernel", except: [+: 2]', "import Plus", "def f(a), do: a", "def run(x), do: f(x) + 1") })).toEqual([]);
+        expect(await linksIn("lib/m.ex", { "lib/plus.ex": plus, "lib/outer.ex": mod("Outer", ...quoted("defmacro __using__(_)", 'import :"Elixir.Kernel", except: [+: 2]', "import Plus")), "lib/m.ex": m })).toEqual([]);
+    });
+
+    it("count `require …, as:`, and the aliases a `use` in a quote makes, among the names a `use` read aliases", async () => {
+        const project = (alias: string, use: string) => ({
+            "mix.exs": mod("Accounts.MixProject", "use Mix.Project", "def project, do: [app: :accounts]"),
+            "lib/my_lib.ex": mod("MyLib", `defmacro __using__(_), do: quote(do: ${alias})`),
+            "lib/my_lib/web.ex": mod("MyLib.Web", "defmacro __using__(_), do: quote(do: use(MyLib))"),
+            "lib/accounts/user.ex": mod("Accounts.User", "def get(id), do: id"),
+            "lib/my_lib/accounts/user.ex": mod("MyLib.Accounts.User", "def get(id), do: id"),
+            "lib/accounts/web.ex": mod("Accounts.Web", use, "def show(id), do: Accounts.User.get(id)"),
+        });
+        expect(await linksIn("lib/accounts/web.ex", project("require(MyLib.Accounts, as: Accounts)", "use MyLib"))).toEqual([]);
+        expect(await linksIn("lib/accounts/web.ex", project("alias(MyLib.Accounts)", "use MyLib.Web"))).toEqual([]);
+        expect(await linksIn("lib/accounts/web.ex", project("require(MyLib.Accounts)", "use MyLib.Web"))).toEqual(["3 call User.get()"]);
     });
 });
 
@@ -433,20 +507,6 @@ describe("Elixir's calls no reading proves", () => {
         const found = await linksIn("lib/k.ex", { "lib/repo.ex": mod("Repo", "def all(q), do: q"), "lib/k.ex": mod("K", "defmacro use(module, opts \\\\ []), do: {module, opts}", "@spec import(term) :: term", "def a(q), do: Repo.all(q)") });
         expect(found).toEqual(["4 call Repo.all()"]);
     });
-});
-
-describe("Elixir's second review", () => {
-    const mix = mod("App.MixProject", "use Mix.Project", "def project, do: [app: :app, elixirc_paths: elixirc_paths(Mix.env())]", "defp elixirc_paths(:test),", "  do: [\"lib\", \"test/support\"]", "defp elixirc_paths(:dev), do: [\"lib\", \"dev\"]", "defp elixirc_paths(_), do: [\"lib\"]");
-
-    it("take no module two files of the caller's project folder define, whatever `elixirc_paths` is read as (here over two lines)", async () => {
-        const found = await boardLinks({ "mix.exs": mix, "dev/mailer.ex": mod("App.Mailer", "def deliver(x), do: x"), "test/support/mailer.ex": mod("App.Mailer", "def deliver(x), do: x"), "test/support/notifier.ex": mod("App.Notifier", "def go(x), do: App.Mailer.deliver(x)") });
-        expect(found.filter((l) => !l.startsWith("mix.exs"))).toEqual([]);
-    });
-
-    it("read a directive in an attribute's value (`@mod alias(Foo.Bar)`) as reaching on: its name is unknown after it", async () => {
-        const found = await linksIn("lib/m.ex", { "lib/bar.ex": mod("Bar", "def go, do: :top"), "lib/foo/bar.ex": mod("Foo.Bar", "def go, do: :nested"), "lib/m.ex": mod("M", "@mod alias(Foo.Bar)", "def run, do: Bar.go()") });
-        expect(found).toEqual([]);
-    });
 
     it("trust ExUnit's names only at the arities ExUnit defines (`assert/1,2`): `assert/3` is another import's", async () => {
         const files = (body: string) => ({ "lib/my_asserts.ex": mod("MyAsserts", "defmacro assert(left, op, right), do: Macro.escape({left, op, right})"), "test/x_test.exs": mod("XTest", "use ExUnit.Case", "import MyAsserts", "def helper(x), do: x", "test \"t\" do", `  ${body}`, "end") });
@@ -454,47 +514,9 @@ describe("Elixir's second review", () => {
         expect(await linksIn("test/x_test.exs", files("assert helper(1)"))).toEqual(["6 call XTest.helper()"]);
     });
 
-    it("take a `use` as harmless only where its `__using__` returns a quote of directives, definitions, attributes and calls of functions read; not a macro's call", async () => {
-        const run = (using: string) =>
-            linksIn("test/x_test.exs", {
-                "lib/app/imports.ex": mod("App.Imports", "defmacro setup_imports, do: quote(do: import(ExUnit.Assertions, except: [assert: 1]))", "def register(_mod), do: :ok"),
-                "lib/app/helpers.ex": mod("App.Helpers", "defmacro __using__(_) do", "  quote do", "    require App.Imports", `    ${using}`, "  end", "end"),
-                "test/x_test.exs": mod("XTest", "use ExUnit.Case", "use App.Helpers", "def helper(x), do: x", "test \"t\" do", "  assert helper(1)", "end"),
-            });
-        expect(await run("App.Imports.setup_imports()")).toEqual([]);
-        expect(await run("App.Imports.register(__MODULE__)")).toEqual(["6 call XTest.helper()"]);
-    });
-
     it("know nothing in a module that uses by a qualified `Kernel.use`", async () => {
         const found = await linksIn("lib/my_app_web/user_live.ex", { "lib/accounts/user.ex": mod("Accounts.User", "def get!(id), do: id"), "lib/my_app_web/user_live.ex": mod("MyAppWeb.UserLive", "Kernel.use MyAppWeb, :live_view", "def mount(id), do: Accounts.User.get!(id)") });
         expect(found).toEqual([]);
-    });
-
-    it("read Kernel's operators and names as Kernel's after a `use` of a module read, but those its quotes leave out (`import Kernel, except:`)", async () => {
-        const plus = mod("Plus", "defmacro __using__(_) do", "  quote do", "    import Kernel, except: [+: 2]", "    import Plus", "  end", "end", "defmacro {name, meta, args} + right, do: {name, meta, args ++ [right]}");
-        const m = mod("M", "use Plus", "def f(a), do: a", "def f(a, b), do: {a, b}", "def run(x), do: f(x) + 1", "def other(x), do: f(x) - 1");
-        expect(await linksIn("lib/m.ex", { "lib/plus.ex": plus, "lib/m.ex": m })).toEqual(["6 call M.f()"]);
-        const sized = mod("Sized", "defmacro __using__(_), do: quote(do: import(Kernel, except: [size: 1]))");
-        const n = mod("N", "use Sized", "def f(a), do: a", "def run(x), do: put_elem({1}, 0, f(x))", "def run2(x), do: size(f(x))");
-        expect(await linksIn("lib/n.ex", { "lib/sized.ex": sized, "lib/n.ex": n })).toEqual(["4 call N.f()"]);
-    });
-
-    it("take no name in full from the project's namespace that a `use` read in scope aliases", async () => {
-        const found = await linksIn("lib/accounts/web.ex", {
-            "mix.exs": mod("Accounts.MixProject", "use Mix.Project", "def project, do: [app: :accounts]"),
-            "lib/my_lib.ex": mod("MyLib", "defmacro __using__(_), do: quote(do: alias(MyLib.Accounts))"),
-            "lib/accounts/user.ex": mod("Accounts.User", "def get(id), do: id"),
-            "lib/my_lib/accounts/user.ex": mod("MyLib.Accounts.User", "def get(id), do: id"),
-            "lib/accounts/web.ex": mod("Accounts.Web", "use MyLib", "def show(id), do: Accounts.User.get(id)"),
-        });
-        expect(found).toEqual([]);
-    });
-
-    it("look for a `mix.exs` where a project keeps its code first: the folder holding the deepest `lib/` or `test/`, after the folders inside that `test/`; then up from the file", () => {
-        expect(mixFolders("lib/app/thing.ex")).toEqual({ order: ["", "lib/app", "lib"], first: 1 });
-        expect(mixFolders("test/app/thing_test.exs")).toEqual({ order: ["test/app", "", "test"], first: 2 });
-        expect(mixFolders("lib/elixir/unicode/security.ex")).toEqual({ order: ["", "lib/elixir/unicode", "lib/elixir", "lib"], first: 1 });
-        expect(mixFolders("priv/repo/seeds.exs")).toEqual({ order: ["priv/repo", "priv", ""], first: 3 });
     });
 });
 
@@ -533,69 +555,18 @@ describe("Elixir's Mix projects", () => {
         const stdlib = await links({ "lib/elixir/mix.exs": mix("Elixir"), "lib/mix/mix.exs": mix("Mix"), "lib/elixir/lib/string.ex": mod("String", "def go, do: 1"), "lib/mix/lib/mix.ex": mod("Mix", "def go, do: String.go()") });
         expect(stdlib).toEqual(["lib/mix/lib/mix.ex:2 call String.go()"]);
     });
-});
 
-describe("Elixir's third review", () => {
-    const mix = mod("App.MixProject", "use Mix.Project", "def project, do: [app: :app, elixirc_paths: elixirc_paths(Mix.env())]", 'defp elixirc_paths(:test), do: ["lib", "test/support"]', 'defp elixirc_paths(:dev), do: ["lib", "dev"]', 'defp elixirc_paths(_), do: ["lib"]');
-    const fake = mod("App.FakeAssert", "defmacro assert(expr), do: Macro.escape(expr)");
-    const quoted = (head: string, ...lines: string[]) => [`${head} do`, "  quote do", ...lines.map((l) => `    ${l}`), "  end", "end"];
-    // A test using a case template whose body holds these lines.
-    const template = (use: string, ...body: string[]) =>
-        linksIn("test/x_test.exs", { "mix.exs": mix, "lib/app/fake_assert.ex": fake, "lib/app/helpers.ex": mod("App.Helpers", "def h(x), do: x"), "test/support/app_case.ex": mod("App.Case", "use ExUnit.CaseTemplate", ...body), "test/x_test.exs": mod("XTest", use, "def helper(x), do: x", 'test "t" do', "  assert helper(1)", "end") });
-
-    it("read a case template's `using` blocks: each line a directive naming its module as written, its options one literal keyword list; one in an `if`, or two that differ, leave ExUnit's names unknown", async () => {
-        expect(await template("use App.Case", ...quoted("using opts", "import App.FakeAssert, only: []", "import App.Helpers"))).toEqual(["5 call XTest.helper()"]);
-        expect(await template("use App.Case", ...quoted("using", "import ExUnit.Assertions, [except: [assert: 1]]", "import App.FakeAssert"))).toEqual([]);
-        expect(await template("use App.Case, except: [assert: 1]", ...quoted("using opts", "import ExUnit.Assertions, unquote(opts)", "import App.FakeAssert"))).toEqual([]);
-        expect(await template("use App.Case", "if true do", ...quoted("using", "import ExUnit.Assertions, except: [assert: 1]", "import App.FakeAssert"), "end")).toEqual([]);
-        expect(await template("use App.Case", ...quoted("using", "alias ExUnit.Assertions, as: A", "import A, except: [assert: 1]", "import App.FakeAssert"))).toEqual([]);
-        expect(await template("use App.Case", ...quoted("using", "import ExUnit.Assertions, only: :sigils", "import App.FakeAssert"))).toEqual([]);
-        expect(await template("use App.Case", ...quoted("using", "import App.Helpers"), ...quoted("using", "import ExUnit.Assertions, except: [assert: 1]", "import App.FakeAssert"))).toEqual([]);
+    it("take no module two files of the caller's project folder define, whatever `elixirc_paths` is read as (here over two lines)", async () => {
+        const mix = mod("App.MixProject", "use Mix.Project", "def project, do: [app: :app, elixirc_paths: elixirc_paths(Mix.env())]", "defp elixirc_paths(:test),", "  do: [\"lib\", \"test/support\"]", "defp elixirc_paths(:dev), do: [\"lib\", \"dev\"]", "defp elixirc_paths(_), do: [\"lib\"]");
+        const found = await boardLinks({ "mix.exs": mix, "dev/mailer.ex": mod("App.Mailer", "def deliver(x), do: x"), "test/support/mailer.ex": mod("App.Mailer", "def deliver(x), do: x"), "test/support/notifier.ex": mod("App.Notifier", "def go(x), do: App.Mailer.deliver(x)") });
+        expect(found.filter((l) => !l.startsWith("mix.exs"))).toEqual([]);
     });
 
-    it("read a `use` in a quote the same way, and a `__using__` that calls the function the atom a `use` passes names (Phoenix's `use MyAppWeb, :live_view`), splicing the quotes of the module's own functions", async () => {
-        const web = mod("AppWeb", ...quoted("def helpers", "unquote(more())"), ...quoted("defp more", "import App.Helpers", "import Phoenix.VerifiedRoutes, only: :sigils", "alias Phoenix.LiveView.JS"), ...quoted("def bad", "import ExUnit.Assertions, except: [assert: 1]", "import App.FakeAssert"), ...quoted("def pipeless", "use Phoenix.LiveView", "import Kernel, except: [|>: 2]"), "defmacro __using__(which) when is_atom(which) do", "  apply(__MODULE__, which, [])", "end");
-        const conn = (which: string) => linksIn("test/x_test.exs", { "mix.exs": mix, "lib/app/fake_assert.ex": fake, "lib/app/helpers.ex": mod("App.Helpers", "def h(x), do: x"), "lib/app_web.ex": web, "test/support/app_case.ex": mod("App.Case", "use ExUnit.CaseTemplate", ...quoted("using", `use AppWeb, ${which}`)), "test/x_test.exs": mod("XTest", "use App.Case", "def helper(x), do: x", 'test "t" do', "  assert helper(1)", "end") });
-        expect(await conn(":helpers")).toEqual(["5 call XTest.helper()"]);
-        expect(await conn(":bad")).toEqual([]);
-        const live = (which: string) => linksIn("lib/app_web/page_live.ex", { "lib/app/helpers.ex": mod("App.Helpers", "def h(x), do: x"), "lib/app_web.ex": web, "lib/app_web/page_live.ex": mod("AppWeb.PageLive", `use AppWeb, ${which}`, "def f(x), do: x", "def run(x), do: x |> f()") });
-        expect(await live(":helpers")).toEqual(["4 call PageLive.f()"]);
-        expect(await live(":pipeless")).toEqual([]);
-        expect(await live(":other")).toEqual([]);
-    });
-
-    it("know nothing of Kernel after a `use` read whose quote calls a macro, makes a directive through an alias it set, or holds anything but data in an attribute or a function's argument", async () => {
-        const m = mod("M", "use Outer", "def f(a), do: a", "def f(a, b), do: {a, b}", "def run(x), do: f(x) + 1", "def other(x), do: f(x) - 1");
-        const plus = mod("Plus", ...quoted("defmacro __using__(_)", "import Kernel, except: [+: 2]", "import Plus"), "defmacro {name, meta, args} + right, do: {name, meta, args ++ [right]}");
-        expect(await linksIn("lib/m.ex", { "lib/plus.ex": plus, "lib/outer.ex": mod("Outer", "defmacro __using__(_), do: quote(do: use(Plus))"), "lib/m.ex": m })).toEqual(["6 call M.f()"]);
-        const ops = mod("PlusOps", ...quoted("defmacro setup", "import Kernel, except: [+: 2]", "import PlusOps"), "def register(_mod, _opts), do: :ok", "defmacro {name, meta, args} + right, do: {name, meta, args ++ [right]}");
-        const outer = (...lines: string[]) => ({ "lib/plus_ops.ex": ops, "lib/outer.ex": mod("Outer", ...quoted("defmacro __using__(opts)", "require PlusOps", ...lines)), "lib/m.ex": m });
-        expect(await linksIn("lib/m.ex", outer("PlusOps.setup()"))).toEqual([]);
-        expect(await linksIn("lib/m.ex", outer("alias Kernel, as: K", "import K, except: [+: 2]", "import PlusOps"))).toEqual([]);
-        expect(await linksIn("lib/m.ex", outer("@opts unquote(opts)"))).toEqual([]);
-        expect(await linksIn("lib/m.ex", outer("import Kernel, only: :sigils"))).toEqual([]);
-        expect(await linksIn("lib/m.ex", outer("import PlusOps, only: unquote(opts)"))).toEqual([]);
-        expect(await linksIn("lib/m.ex", outer("PlusOps.register(__MODULE__, unquote(opts))"))).toEqual([]);
-        expect(await linksIn("lib/m.ex", outer("PlusOps.register(__MODULE__, [])", "Module.register_attribute(__MODULE__, :x, accumulate: true)", "@opts [a: 1]", "message = \"data\""))).toEqual(["5 call M.f()", "6 call M.f()"]);
-        // A `use` in the module itself may define its `__using__`.
-        expect(await linksIn("lib/m.ex", { "lib/outer.ex": mod("Outer", "use Unread", "defmacro __using__(_), do: quote(do: import(Outer))"), "lib/m.ex": m })).toEqual([]);
-        // An import of a module that can't be named may be Kernel's.
-        expect(await linksIn("lib/m.ex", { "lib/plus.ex": plus, "lib/m.ex": mod("M", 'import :"Elixir.Kernel", except: [+: 2]', "import Plus", "def f(a), do: a", "def run(x), do: f(x) + 1") })).toEqual([]);
-        expect(await linksIn("lib/m.ex", { "lib/plus.ex": plus, "lib/outer.ex": mod("Outer", ...quoted("defmacro __using__(_)", 'import :"Elixir.Kernel", except: [+: 2]', "import Plus")), "lib/m.ex": m })).toEqual([]);
-    });
-
-    it("count `require …, as:`, and the aliases a `use` in a quote makes, among the names a `use` read aliases", async () => {
-        const files = (alias: string, use: string) => ({
-            "mix.exs": mod("Accounts.MixProject", "use Mix.Project", "def project, do: [app: :accounts]"),
-            "lib/my_lib.ex": mod("MyLib", `defmacro __using__(_), do: quote(do: ${alias})`),
-            "lib/my_lib/web.ex": mod("MyLib.Web", "defmacro __using__(_), do: quote(do: use(MyLib))"),
-            "lib/accounts/user.ex": mod("Accounts.User", "def get(id), do: id"),
-            "lib/my_lib/accounts/user.ex": mod("MyLib.Accounts.User", "def get(id), do: id"),
-            "lib/accounts/web.ex": mod("Accounts.Web", use, "def show(id), do: Accounts.User.get(id)"),
-        });
-        expect(await linksIn("lib/accounts/web.ex", files("require(MyLib.Accounts, as: Accounts)", "use MyLib"))).toEqual([]);
-        expect(await linksIn("lib/accounts/web.ex", files("alias(MyLib.Accounts)", "use MyLib.Web"))).toEqual([]);
-        expect(await linksIn("lib/accounts/web.ex", files("require(MyLib.Accounts)", "use MyLib.Web"))).toEqual(["3 call User.get()"]);
+    it("look for a `mix.exs` where a project keeps its code first: the folder holding the deepest `lib/` or `test/`, after the folders inside that `test/`; then up from the file", () => {
+        expect(mixFolders("lib/app/thing.ex")).toEqual({ order: ["", "lib/app", "lib"], first: 1 });
+        expect(mixFolders("test/app/thing_test.exs")).toEqual({ order: ["test/app", "", "test"], first: 2 });
+        expect(mixFolders("lib/elixir/unicode/security.ex")).toEqual({ order: ["", "lib/elixir/unicode", "lib/elixir", "lib"], first: 1 });
+        expect(mixFolders("priv/repo/seeds.exs")).toEqual({ order: ["priv/repo", "priv", ""], first: 3 });
     });
 
     it("link only where some Mix environment compiles both the caller and the target, by `elixirc_paths` per clause; a test file runs in `test`; where the clauses can't be read, no file is linked into", async () => {
@@ -608,10 +579,10 @@ describe("Elixir's third review", () => {
                 "lib/app/repo.ex": mod("App.Repo", "def get(x), do: x"),
                 [from]: mod("App.Caller", "def a(x), do: {App.Mailer.deliver(x), App.Helper.go(x), App.Proto.go(x), App.Repo.get(x)}"),
             }).then((l) => l.filter((x) => x.startsWith(from)).map((x) => x.split(" ").pop()));
-        expect(await project(mix, "test/support/notifier.ex")).toEqual(["Helper.go()", "Repo.get()"]);
-        expect(await project(mix, "test/x_test.exs")).toEqual(["Helper.go()", "Repo.get()"]);
-        expect(await project(mix, "lib/app/notifier.ex")).toEqual(["Mailer.deliver()", "Helper.go()", "Repo.get()"]);
-        expect(await project(mix, "dev/notifier.ex")).toEqual(["Mailer.deliver()", "Repo.get()"]);
+        expect(await project(ENV_MIX, "test/support/notifier.ex")).toEqual(["Helper.go()", "Repo.get()"]);
+        expect(await project(ENV_MIX, "test/x_test.exs")).toEqual(["Helper.go()", "Repo.get()"]);
+        expect(await project(ENV_MIX, "lib/app/notifier.ex")).toEqual(["Mailer.deliver()", "Helper.go()", "Repo.get()"]);
+        expect(await project(ENV_MIX, "dev/notifier.ex")).toEqual(["Mailer.deliver()", "Repo.get()"]);
         const livebook = mod("App.MixProject", "use Mix.Project", "def project, do: [app: :app, elixirc_paths: elixirc_paths(Mix.env())]", 'defp elixirc_paths(:test), do: elixirc_paths(:dev) ++ ["test/support"]', 'defp elixirc_paths(_), do: ["lib", "proto/lib"]');
         expect(await project(livebook, "test/x_test.exs")).toEqual(["Helper.go()", "Proto.go()", "Repo.get()"]);
         const app = (...lines: string[]) => mod("App.MixProject", "use Mix.Project", ...lines);
@@ -624,9 +595,11 @@ describe("Elixir's third review", () => {
 
 describe("Elixir's pack", () => {
     it("names ExUnit's test cases and groups, and calls `_test.exs` files tests", () => {
-        expect(ELIXIR.cases!('  test "sends client joins", %{conn: conn} do', undefined)).toEqual({ name: "sends client joins", group: false });
-        expect(ELIXIR.cases!('  describe "static_path/2" do', undefined)).toEqual({ name: "static_path/2", group: true });
-        expect(ELIXIR.cases!("  def test(x), do: x", undefined)).toBeUndefined();
+        const cases = ELIXIR.cases;
+        invariant(cases, "Elixir names test cases");
+        expect(cases('  test "sends client joins", %{conn: conn} do', undefined)).toEqual({ name: "sends client joins", group: false });
+        expect(cases('  describe "static_path/2" do', undefined)).toEqual({ name: "static_path/2", group: true });
+        expect(cases("  def test(x), do: x", undefined)).toBeUndefined();
         expect([roleOf("test/phoenix/url_test.exs"), roleOf("lib/phoenix/url.ex")]).toEqual(["test", "code"]);
     });
 

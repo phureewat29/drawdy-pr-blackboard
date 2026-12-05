@@ -1,13 +1,6 @@
-/**
- * Haskell: a card per declaration from its parser (`linker.ts`), no lines
- * yet. A function's card is named as Haskell writes it, `foldTree`, and holds
- * its type signature and every equation. A file the parser can't read gets a
- * file card, as every Haskell file did before.
- */
+import type { CaseRule, LanguagePack } from "../../engine/pack.ts";
 
-import type { CaseRule, LanguagePack } from "../pack.ts";
-
-/** Hspec's `it "does x" $ do` and tasty's `testCase "x" $` (in a list too), with their groups; a string then `do` is RSpec's, not this. */
+// Hspec's `it "x" $ do` and tasty's `testCase "x" $`, also in a list; a string then `do` is RSpec's.
 const haskellCase: CaseRule = (line) => {
     const m = /^\s*(?:[,[]\s*)?(describe|context|it|specify|prop|testCase|testProperty|testGroup)\s+"((?:[^"\\]|\\.)+)"\s*(?:\$|\[|$)/.exec(line);
     return m ? { name: m[2], group: m[1] === "describe" || m[1] === "context" || m[1] === "testGroup" } : undefined;

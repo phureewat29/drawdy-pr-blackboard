@@ -1,11 +1,11 @@
-/** Clojure, ClojureScript and `.cljc`: linked by its own resolver (`linker.ts`). The highlighter's words have no hyphen, so `if-let` colours as `if` and `let`; only `"` opens a string (`'` quotes a form). */
+/** The highlighter's words have no hyphen, so `if-let` colours as `if` and `let`; only `"` opens a string (`'` quotes a form). */
 
-import type { CaseRule, LanguagePack } from "../pack.ts";
+import type { CaseRule, LanguagePack } from "../../engine/pack.ts";
 
-/** A top-level defining form's name: `(defn name`, `(mu/defn ^:private name`. */
+// `(defn name`, `(mu/defn ^:private name`.
 const DEF = /^\((?:[^\s()[\]{}"/]+\/)?(defn-?|defmacro|defmulti|defmethod|definline|deftest|def|defonce|defprotocol|defrecord|deftype|definterface)\s+(?:\^(?:\{[^}]*\}|[^\s()[\]{}]+)\s+)*([^\s()[\]{}"^;]+)/;
 
-/** `(deftest name`, and `(testing "…"`, which groups the checks inside it. */
+/** `(testing "…"` groups the checks inside it. */
 const cljCase: CaseRule = (line) => {
     const test = /^\s*\((?:[^\s()/]+\/)?deftest-?\s+(?:\^[^\s()]+\s+)*([^\s()[\]{}"^;]+)/.exec(line);
     if (test) return { name: test[1], group: false };

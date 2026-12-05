@@ -1,28 +1,16 @@
 import { describe, expect, it } from "@jest/globals";
-import { testParse } from "../../../test/parser.ts";
-import { isGeneric, type GFile } from "../../anyfacts.ts";
-import { resolveAny } from "../../anylink.ts";
-import { rulesOf } from "../../linking.ts";
+import { index, resolve, type Files } from "../../../test/rules.ts";
+import { fileName } from "../../core/paths.ts";
 import { kotlinWants } from "./wants.ts";
 
-const base = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
 /**
- * Every reference the files resolve, as `File.kt:line ref card @target`: the
- * target's line, with its file when another. The files given are all the
- * files read, but one starting `// unread` (there for the compiler alone);
- * one tree-sitter can't parse is read all the same.
+ * As `File.kt:line ref card @target` (the target's line, with its file when another). A file starting `// unread` is
+ * there for the compiler alone; one tree-sitter can't parse is read all the same.
  */
-const links = async (all: Record<string, string>): Promise<string[]> => {
+const links = async (all: Files): Promise<string[]> => {
     const files = Object.fromEntries(Object.entries(all).filter(([, text]) => !text.startsWith("// unread")));
-    const parsed: GFile[] = [];
-    for (const [path, text] of Object.entries(files)) {
-        const f = await testParse(path, text);
-        if (f && isGeneric(f)) parsed.push(f);
-    }
-    const labels = new Map(parsed.flatMap((f) => [...f.labels]));
-    const refs = resolveAny(parsed, (f) => rulesOf(f.path)!.resolver, (path) => files[path], (p) => (p in files ? true : undefined), () => Object.keys(files));
-    return refs.flatMap((r) => r.units.map((u) => `${base(r.path)}:${r.line} ${r.ref} ${labels.get(u.id)} @${u.path === r.path ? "" : `${base(u.path)}:`}${u.nameLine}`));
+    const found = await resolve(files, { exists: (p) => (p in files ? true : undefined), paths: Object.keys(files) });
+    return found.map((l) => `${fileName(l.path)}:${l.line} ${l.ref} ${l.card} @${l.unit.path === l.path ? "" : `${fileName(l.unit.path)}:`}${l.unit.nameLine}`);
 };
 
 /** One file, `Main.kt`, in package `app` of a JVM module; its code starts on line 3. */
@@ -462,6 +450,16 @@ describe("Kotlin overloads", () => {
         const found = await one('class Y {\n    @Deprecated("old", level = DeprecationLevel.HIDDEN)\n    fun m() = 1\n\n    fun m(x: Int = 0) = 2\n}\n\nfun run(y: Y) = y.m()\n');
         expect(calls(found)).toEqual(["Main.kt:10 call Y.m() @7"]);
     });
+
+    it("sees no nested class `@Deprecated(level = DeprecationLevel.HIDDEN)` hides, by name, by star import or through its outer class", async () => {
+        const found = await one('import app.Outer.*\n\nclass Outer {\n    @Deprecated("old", level = DeprecationLevel.HIDDEN)\n    class Inner\n    fun f() = Inner()\n    fun h() = helper()\n}\n\nfun helper() = 1\nfun g(): Outer.Inner? = null\nfun k() = Inner()\n');
+        expect(found).toEqual(["Main.kt:9 call helper() @12", "Main.kt:13 type class Outer @5"]);
+    });
+
+    it("links no call through a companion `@Deprecated(level = DeprecationLevel.HIDDEN)` hides, inside its class or through it, nor to a top-level function of the name", async () => {
+        const found = await one('class Outer {\n    @Deprecated("x", level = DeprecationLevel.HIDDEN)\n    companion object {\n        fun make() = 1\n    }\n    fun f() = make()\n}\n\nfun make() = 2\nfun g() = Outer.make()\n');
+        expect(calls(found)).toEqual([]);
+    });
 });
 
 describe("Kotlin lambdas", () => {
@@ -564,6 +562,18 @@ describe("Kotlin parse doubt", () => {
         expect(calls(found)).toEqual(["Good.kt:6 call other() @4"]);
     });
 
+    it("reads the package of a file it doesn't parse as Kotlin does: a `/*` in a line comment starts nothing, and block comments nest", async () => {
+        const main = 'package p\n\nfun target(x: Any) = 1\n\nfun use() = target("s")\n';
+        const unparsed = async (text: string) => {
+            const files = { "app/src/main/kotlin/p/Main.kt": main, "app/src/main/kotlin/p/Extra.kt": text };
+            const found = await resolve(files, { only: (path) => path.endsWith("Main.kt"), exists: (path) => (path in files ? true : undefined) });
+            return found.map((l) => `${fileName(l.path)}:${l.line} ${l.ref} ${l.card}`).filter((l) => / call /.test(l));
+        };
+        expect(await unparsed("package q\n\nfun target(x: String) = 2\n")).toEqual(["Main.kt:5 call target()"]);
+        expect(await unparsed("// see /* below\npackage p\n\nfun target(x: String) = 2\n// */\n")).toEqual([]);
+        expect(await unparsed("/* outer /* inner */ package q */\npackage p\n\nfun target(x: String) = 2\n")).toEqual([]);
+    });
+
     it("leaves a class name a Java file read may declare in the package: it comes before a star import's", async () => {
         const found = await links({
             "app/src/main/kotlin/p/Main.kt": "package p\n\nimport q.*\n\nfun use() = Foo().go() + helper()\n",
@@ -571,6 +581,12 @@ describe("Kotlin parse doubt", () => {
             "app/src/main/java/p/Foo.java": "package p;\n\npublic class Foo {\n    public int go() { return 3; }\n}\n",
         });
         expect(calls(found)).toEqual(["Main.kt:5 call helper() @Q.kt:7"]);
+        const commented = await links({
+            "app/src/main/kotlin/p/Main.kt": "package p\n\nimport q.*\n\nfun use() = Foo().go() + helper()\n",
+            "app/src/main/kotlin/q/Q.kt": "package q\n\nclass Foo {\n    fun go() = 1\n}\n\nfun helper() = 2\n",
+            "app/src/main/java/p/Foo.java": "// see /* below\npackage p;\n\npublic class Foo {\n    public int go() { return 3; }\n}\n// */\n",
+        });
+        expect(calls(commented)).toEqual(calls(found));
     });
 
     it("draws nothing from a file with an expression where only declarations stand: `context(A)` on its own line", async () => {
@@ -592,25 +608,32 @@ describe("Kotlin parse doubt", () => {
 describe("Kotlin read hints", () => {
     it("asks for an imported class's file, a supertype's and a name of the package, in the file's own source root", async () => {
         const main = "package com.app\n\nimport com.lib.Helper\n\nclass Sub : Base() {\n    fun run() = Helper().go() + Local().size + listOf(1).size\n}\n";
-        const f = (await testParse("m/src/main/kotlin/com/app/Main.kt", main)) as GFile;
-        const wanted = kotlinWants([f], { known: [f.path], text: () => undefined }, () => true);
+        const f = await index("m/src/main/kotlin/com/app/Main.kt", main);
+        const wanted = kotlinWants([f], { known: [f.path], text: () => undefined, exists: () => undefined, paths: [f.path] }, () => true);
         expect(wanted.sort()).toEqual(["m/src/main/kotlin/com/app/Base.kt", "m/src/main/kotlin/com/app/Local.kt", "m/src/main/kotlin/com/lib/Helper.kt"]);
     });
 
     it("guesses no class after a `.`, nor in a package that shares no prefix with one read, nor in another module's roots", async () => {
         const main = "package com.app\n\nimport org.other.Thing\n\nfun run() = Thing().go() + Outer.Inner() + Shared()\n";
-        const f = (await testParse("m/src/main/kotlin/com/app/Main.kt", main)) as GFile;
-        const g = (await testParse("n/src/main/kotlin/com/app/Other.kt", "package com.app\n\nfun other() = 1\n")) as GFile;
-        const wanted = kotlinWants([f, g], { known: [f.path, g.path], text: () => undefined }, (p) => p === f.path);
+        const f = await index("m/src/main/kotlin/com/app/Main.kt", main);
+        const g = await index("n/src/main/kotlin/com/app/Other.kt", "package com.app\n\nfun other() = 1\n");
+        const wanted = kotlinWants([f, g], { known: [f.path, g.path], text: () => undefined, exists: () => undefined, paths: [f.path, g.path] }, (p) => p === f.path);
         expect(wanted.sort()).toEqual(["m/src/main/kotlin/com/app/Outer.kt", "m/src/main/kotlin/com/app/Shared.kt"]);
+    });
+
+    it("asks in no root a path only seems to give: a folder ending in a package's first name is no package folder", async () => {
+        const main = "package com.app\n\nclass Sub : Base()\n";
+        const f = await index("m/src/main/kotlin/xcom/app/Main.kt", main);
+        const wanted = kotlinWants([f], { known: [f.path], text: () => undefined, exists: () => undefined, paths: [f.path] }, () => true);
+        expect(wanted).toEqual([]);
     });
 
     it("asks for nothing a file read declares, and moves on from a path known missing: two paths a round", async () => {
         const main = "package app\n\nclass Sub : Base() {\n    fun run() = Local()\n}\n";
-        const f = (await testParse("m/src/test/kotlin/app/MainTest.kt", main)) as GFile;
-        const b = (await testParse("m/src/main/kotlin/app/Base.kt", "package app\n\nopen class Base\n")) as GFile;
+        const f = await index("m/src/test/kotlin/app/MainTest.kt", main);
+        const b = await index("m/src/main/kotlin/app/Base.kt", "package app\n\nopen class Base\n");
         const missing = new Set(["m/src/test/kotlin/app/Local.kt"]);
-        const wanted = kotlinWants([f, b], { known: [f.path, b.path], text: () => undefined, exists: (p) => !missing.has(p) }, () => true);
+        const wanted = kotlinWants([f, b], { known: [f.path, b.path], text: () => undefined, exists: (p) => !missing.has(p), paths: [f.path, b.path] }, () => true);
         expect(wanted).toEqual(["m/src/main/kotlin/app/Local.kt", "m/src/main/java/app/Local.kt"]);
     });
 });

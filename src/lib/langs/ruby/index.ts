@@ -1,6 +1,4 @@
-/** Ruby: cards by line patterns, no links yet. */
-
-import type { LanguagePack } from "../pack.ts";
+import type { LanguagePack } from "../../engine/pack.ts";
 
 export const RUBY: LanguagePack = {
     id: "rb",

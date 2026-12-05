@@ -1,19 +1,13 @@
 import { describe, expect, it } from "@jest/globals";
-import { testParse } from "../../../test/parser.ts";
-import { isGeneric, type GFile } from "../../anyfacts.ts";
-import { parsePatch } from "../../diff.ts";
-import { roleOf } from "../../language.ts";
-import { linkerOf } from "../../linking.ts";
-import { changedSymbols, testCases } from "../../symbols.ts";
-
-const index = async (path: string, text: string): Promise<GFile> => {
-    const f = await testParse(path, text);
-    if (!f || !isGeneric(f)) throw new Error(`${path} wasn't read by a rule table`);
-    return f;
-};
-
-/** Each unit as `label lines`, from its first comment to its last line. */
-const units = (f: GFile) => f.units.map((u) => `${f.labels.get(u.id)} ${u.docLine}-${u.endLine}`);
+import { testFacts } from "../../../test/parser.ts";
+import { index, units } from "../../../test/rules.ts";
+import { parsePatch } from "../../board/diff.ts";
+import { roleOf } from "../../registry/language.ts";
+import { linkerOf } from "../../pipeline/linking.ts";
+import { lineChanges } from "../../board/review/changes.ts";
+import { testCases } from "../../board/test-cases.ts";
+import { children } from "../../engine/syntax.ts";
+import { invariant } from "../../../vendor/es-toolkit.ts";
 
 const PLAN = `{-# LANGUAGE CPP #-}
 module Stack.Build.Plan
@@ -91,7 +85,7 @@ describe("Haskell's units", () => {
     it("leave a `where` or `let` binding, a class's methods and an instance's to the declaration around them, and read nothing a name could link", async () => {
         const f = await index("Plan.hs", PLAN);
         const names = f.units.map((u) => u.name);
-        for (const name of ["keyed", "getPlan", "hasTasks", "show"]) expect([name, names.includes(name)]).toEqual([name, false]);
+        expect(["keyed", "getPlan", "hasTasks", "show"].filter((name) => names.includes(name))).toEqual([]);
         expect([f.sites, f.imports, f.scopes.length]).toEqual([[], [], 1]);
     });
 
@@ -102,17 +96,19 @@ describe("Haskell's units", () => {
 
     it("say the import lines import", async () => {
         const f = await index("Plan.hs", PLAN);
-        const isImport = linkerOf("Plan.hs")!.isImport!;
-        const lines: number[] = [];
-        for (let n = f.flat.first[0]; n >= 0; n = f.flat.next[n]) if (isImport(f.flat, n)) lines.push(PLAN.slice(0, f.flat.start[n]).split("\n").length);
+        const isImport = linkerOf("Plan.hs")?.isImport;
+        invariant(isImport, "Haskell's linker tells import lines");
+        const lines = children(f.flat, 0)
+            .filter((n) => isImport(f.flat, n))
+            .map((n) => PLAN.slice(0, f.flat.start[n]).split("\n").length);
         expect(lines).toEqual([7]);
     });
 
     it("leave a file the parser can't trust to its file's card, as every Haskell file was before", async () => {
         // A shebang line below the top, which hls keeps as test data.
         const text = "class Semigroup a => SomeData a\ninstance SomeData All\n\n#! nix-shell -i runghc\n\nf :: Int -> Int\nf x = x * x\n";
-        expect(await testParse("Main.hs", text)).toBeNull();
-        const changes = changedSymbols("Main.hs", "hs", text.split("\n"), parsePatch("@@ -7,1 +7,1 @@\n-f x = x + x\n+f x = x * x"));
+        expect(await testFacts("Main.hs", text)).toBeNull();
+        const changes = lineChanges("Main.hs", "hs", text.split("\n"), parsePatch("@@ -7,1 +7,1 @@\n-f x = x + x\n+f x = x * x"));
         expect([changes.symbols, changes.loose.map((l) => `${l.from}-${l.to}`)]).toEqual([[], ["7-7"]]);
     });
 });
