@@ -1,39 +1,34 @@
-/**
- * JSDoc types in JavaScript, which TypeScript reads as declared types: a `@type {T}` doc comment before
- * a declaration or a parameter, and a function's `@param {T} name`. Only the type's text is read here;
- * the evaluator says what it names.
- */
+import { ancestorOfType, ancestors, child, isComment, namedChildren, nodesWhere, prevSibling, textOf, type Flat } from "../../../engine/syntax.ts";
+import { lookup } from "../../../core/maps.ts";
+import { perTree } from "../../../core/memo.ts";
+import { FUNCTIONS } from "./nodes.ts";
 
-import { child, namedChildren, perTree, textOf, type Flat } from "../../../syntax.ts";
-
-const FUNCTIONS = new Set(["function_expression", "arrow_function", "generator_function", "function", "function_declaration", "generator_function_declaration", "method_definition"]);
-
-/** The doc comment (`/**`) right before a node, nothing but whitespace between; -1 when there is none. */
 const docBefore = (t: Flat, n: number): number => {
-    const p = t.parent[n];
-    if (n < 0 || p < 0) return -1;
-    let prev = -1;
-    for (let c = t.first[p]; c >= 0 && c !== n; c = t.next[c]) prev = c;
-    if (prev < 0 || t.type[prev] !== "comment" || !textOf(t, prev).startsWith("/**")) return -1;
+    const prev = n < 0 ? -1 : prevSibling(t, n);
+    if (prev < 0 || !isComment(t, prev) || !textOf(t, prev).startsWith("/**")) return -1;
     return /^\s*$/.test(t.text.slice(t.end[prev], t.start[n])) ? prev : -1;
 };
 
-/** The node a declaration's doc comment sits before: a statement, and the `export` around it. */
 const hostOf = (t: Flat, n: number): number => (t.type[t.parent[n]] === "export_statement" ? t.parent[n] : n);
+
+const closingBrace = (s: string, from: number, depth: number): number => {
+    const open = s.indexOf("{", from);
+    const close = s.indexOf("}", from);
+    if (close < 0) return -1;
+    if (open >= 0 && open < close) return closingBrace(s, open + 1, depth + 1);
+    return depth === 1 ? close : closingBrace(s, close + 1, depth - 1);
+};
 
 /** The type in braces right after `at` in a doc comment, its own braces balanced: `{{ a: B }}` gives `{ a: B }`. */
 const braced = (s: string, at: number): { type: string; end: number } | null => {
     const open = s.indexOf("{", at);
     if (open < 0 || !/^\s*$/.test(s.slice(at, open))) return null;
-    let depth = 0;
-    for (let i = open; i < s.length; i++) {
-        if (s[i] === "{") depth++;
-        else if (s[i] === "}" && --depth === 0) return { type: s.slice(open + 1, i).trim(), end: i + 1 };
-    }
-    return null;
+    const close = closingBrace(s, open + 1, 1);
+    return close < 0 ? null : { type: s.slice(open + 1, close).trim(), end: close + 1 };
 };
 
-/** The `@type` a doc comment before a node gives, or null. */
+const tagEnds = (text: string, tag: RegExp): number[] => [...text.matchAll(tag)].map((m) => m.index + m[0].length);
+
 const typeTag = (t: Flat, n: number): string | null => {
     const c = docBefore(t, n);
     if (c < 0) return null;
@@ -42,26 +37,24 @@ const typeTag = (t: Flat, n: number): string | null => {
     return m ? (braced(text, m.index + m[0].length)?.type ?? null) : null;
 };
 
-/** The node a function's doc comment sits before: the function, its variable's statement, its property, or the assignment that holds it. */
 const functionHost = (t: Flat, fn: number): number => {
     if (t.type[fn] === "function_declaration" || t.type[fn] === "generator_function_declaration" || t.type[fn] === "method_definition") return hostOf(t, fn);
     const p = t.parent[fn];
-    switch (t.type[p]) {
-        case "variable_declarator":
-            return hostOf(t, t.parent[p]);
-        case "pair":
-        case "field_definition":
-            return p;
-        case "assignment_expression":
-            return t.type[t.parent[p]] === "expression_statement" ? t.parent[p] : -1;
-        case "export_statement":
-            return p;
-        default:
-            return -1;
-    }
+    return HOSTS(t.type[p])?.(t, p) ?? -1;
 };
 
-/** The JSDoc type a variable's declaration gives it: the `@type` of the doc comment before its statement, for its first declarator. */
+const itself = (_: Flat, p: number) => p;
+
+/** By the node that holds a function: where the doc comment before it sits. */
+const HOSTS = lookup<(t: Flat, p: number) => number>({
+    variable_declarator: (t, p) => hostOf(t, t.parent[p]),
+    pair: itself,
+    field_definition: itself,
+    export_statement: itself,
+    assignment_expression: (t, p) => (t.type[t.parent[p]] === "expression_statement" ? t.parent[p] : -1),
+});
+
+/** The `@type` of the doc comment before a variable's statement, for its first declarator only. */
 export const variableDocType = (t: Flat, declarator: number): string | null => {
     if (t.type[declarator] !== "variable_declarator") return null;
     const statement = t.parent[declarator];
@@ -81,17 +74,14 @@ export const paramDocType = (t: Flat, name: number): string | null => {
     if (doc < 0) return null;
     const text = textOf(t, doc);
     const wanted = textOf(t, name);
-    const tag = /@(?:param|arg|argument)\b/g;
-    for (let m = tag.exec(text); m; m = tag.exec(text)) {
-        const type = braced(text, m.index + m[0].length);
-        if (!type) continue;
-        const nm = /^\s*\[?\s*([A-Za-z_$][\w$]*)(?![\w$.])/.exec(text.slice(type.end));
-        if (nm?.[1] === wanted) return type.type;
-    }
-    return null;
+    const named = tagEnds(text, /@(?:param|arg|argument)\b/g).flatMap((end) => {
+        const type = braced(text, end);
+        const nm = type && /^\s*\[?\s*([A-Za-z_$][\w$]*)(?![\w$.])/.exec(text.slice(type.end));
+        return type && nm ? [{ type: type.type, name: nm[1] }] : [];
+    });
+    return named.find((p) => p.name === wanted)?.type ?? null;
 };
 
-/** The JSDoc type of a class field declared without a value: a `@type` doc comment before `x;`. */
 export const fieldDocType = (t: Flat, field: number): string | null => typeTag(t, field);
 
 /** The JSDoc type a member's declaration gives it: a class field's, a `this.x = …`'s or a property's `@type`. */
@@ -104,65 +94,66 @@ export const memberDocType = (t: Flat, value: number): string | null => {
 
 const SCOPES = new Set([...FUNCTIONS, "class_declaration", "class", "program"]);
 
-/** The node a class's doc comment sits before: the class, or the statement its expression is the value of. */
-const classHost = (t: Flat, c: number): number => (t.type[c] === "class_declaration" ? hostOf(t, c) : t.type[t.parent[c]] === "variable_declarator" ? hostOf(t, t.parent[t.parent[c]]) : -1);
-
-/** The `@template` names of the functions and classes around a node, which a JSDoc type there names before anything in scope. */
-export const templatesAt = (t: Flat, at: number): Set<string> => {
-    const names = new Set<string>();
-    for (let a = t.parent[at]; a >= 0; a = t.parent[a]) {
-        const host = FUNCTIONS.has(t.type[a]) ? functionHost(t, a) : t.type[a] === "class_declaration" || t.type[a] === "class" ? classHost(t, a) : -1;
-        const doc = host >= 0 ? docBefore(t, host) : -1;
-        if (doc < 0) continue;
-        const text = textOf(t, doc);
-        const tag = /@template\b/g;
-        for (let m = tag.exec(text); m; m = tag.exec(text)) {
-            const constraint = braced(text, m.index + m[0].length);
-            const list = /^\s*([A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*)/.exec(text.slice(constraint ? constraint.end : m.index + m[0].length));
-            for (const name of list ? list[1].split(",") : []) names.add(name.trim());
-        }
-    }
-    return names;
+const classHost = (t: Flat, c: number): number => {
+    if (t.type[c] === "class_declaration") return hostOf(t, c);
+    return t.type[t.parent[c]] === "variable_declarator" ? hostOf(t, t.parent[t.parent[c]]) : -1;
 };
 
-/** Each `@typedef` and `@callback` name of a file's doc comments, by the function, class or program it is declared in. */
-const typedefs = perTree((t: Flat): { name: string; scope: number }[] => {
-    const out: { name: string; scope: number }[] = [];
-    for (let n = 0; n < t.count; n++) {
-        if (t.type[n] !== "comment" || !textOf(t, n).startsWith("/**")) continue;
+const scopeHost = (t: Flat, n: number): number => {
+    if (FUNCTIONS.has(t.type[n])) return functionHost(t, n);
+    return t.type[n] === "class_declaration" || t.type[n] === "class" ? classHost(t, n) : -1;
+};
+
+/** The `@template` names of the functions and classes around a node, which a JSDoc type there names before anything in scope. */
+export const templatesAt = (t: Flat, at: number): Set<string> => new Set(ancestors(t, at).flatMap((a) => templateNames(t, a)));
+
+const templateNames = (t: Flat, n: number): string[] => {
+    const host = scopeHost(t, n);
+    const doc = host >= 0 ? docBefore(t, host) : -1;
+    if (doc < 0) return [];
+    const text = textOf(t, doc);
+    return tagEnds(text, /@template\b/g).flatMap((end) => {
+        const constraint = braced(text, end);
+        const list = /^\s*([A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*)/.exec(text.slice(constraint ? constraint.end : end));
+        return list ? list[1].split(",").map((name) => name.trim()) : [];
+    });
+};
+
+const typedefs = perTree((t: Flat): { name: string; scope: number }[] =>
+    nodesWhere(t, (n) => isComment(t, n) && textOf(t, n).startsWith("/**")).flatMap((n) => {
         const text = textOf(t, n);
-        const tag = /@(typedef|callback)\b/g;
-        for (let m = tag.exec(text); m; m = tag.exec(text)) {
-            const type = m[1] === "typedef" ? braced(text, m.index + m[0].length) : null;
-            const name = /^\s*([A-Za-z_$][\w$]*)/.exec(text.slice(type ? type.end : m.index + m[0].length));
-            let scope = t.parent[n];
-            while (scope >= 0 && !SCOPES.has(t.type[scope])) scope = t.parent[scope];
-            if (name) out.push({ name: name[1], scope });
-        }
-    }
-    return out;
-});
+        const scope = ancestorOfType(t, n, SCOPES);
+        return [...text.matchAll(/@(typedef|callback)\b/g)].flatMap((m) => {
+            const end = m.index + m[0].length;
+            const type = m[1] === "typedef" ? braced(text, end) : null;
+            const name = /^\s*([A-Za-z_$][\w$]*)/.exec(text.slice(type ? type.end : end));
+            return name ? [{ name: name[1], scope }] : [];
+        });
+    }),
+);
 
 /** Whether a name is a `@typedef` declared in a function, class or file around a node: one TypeScript takes for the type, not an import or a class of that name. */
 export const typedefAt = (t: Flat, at: number, name: string): boolean => {
-    const around = new Set<number>();
-    for (let a = at; a >= 0; a = t.parent[a]) around.add(a);
+    const around = new Set(at < 0 ? [] : [at, ...ancestors(t, at)]);
     return typedefs(t).some((d) => d.name === name && (d.scope < 0 || around.has(d.scope)));
 };
 
-/** A JSDoc type split at its top-level `|`, `null`, `undefined` and `void` aside, each without `!`, `?` or `=`. */
+const OPENS: ReadonlySet<string> = new Set(["(", "<", "{", "["]);
+const CLOSES: ReadonlySet<string> = new Set([")", ">", "}", "]"]);
+
+/**
+ * A JSDoc type split at its top-level `|`, `null`, `undefined` and `void` aside, each without `!`, `?` or `=`. A `>`
+ * counts as a close wherever it is, `=>`'s too, which decides where a type splits.
+ */
 export const docTypeParts = (type: string): string[] => {
-    const parts: string[] = [];
-    let depth = 0;
-    let from = 0;
-    for (let i = 0; i <= type.length; i++) {
-        const ch = type[i];
-        if (ch === "(" || ch === "<" || ch === "{" || ch === "[") depth++;
-        else if (ch === ")" || ch === ">" || ch === "}" || ch === "]") depth--;
-        else if (i === type.length || (ch === "|" && depth === 0)) {
-            parts.push(type.slice(from, i).trim().replace(/^[!?]/, "").replace(/=$/, "").trim());
-            from = i + 1;
-        }
-    }
-    return parts.filter((p) => p !== "" && !/^(null|undefined|void)$/.test(p));
+    const bare = (part: string) => part.trim().replace(/^[!?]/, "").replace(/=$/, "").trim();
+    const { from, parts } = type.split("").reduce<{ depth: number; from: number; parts: string[] }>(
+        (s, c, i) => {
+            if (OPENS.has(c)) return { ...s, depth: s.depth + 1 };
+            if (CLOSES.has(c)) return { ...s, depth: s.depth - 1 };
+            return c === "|" && s.depth <= 0 ? { ...s, from: i + 1, parts: [...s.parts, bare(type.slice(s.from, i))] } : s;
+        },
+        { depth: 0, from: 0, parts: [] },
+    );
+    return [...parts, bare(type.slice(from))].filter((p) => p !== "" && !/^(null|undefined|void)$/.test(p));
 };

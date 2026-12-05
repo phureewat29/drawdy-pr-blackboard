@@ -1,19 +1,19 @@
-import { beforeAll, describe, expect, it } from "@jest/globals";
-import { testParse, testSyntax } from "../../../test/parser.ts";
-import type { PrFile, PrInfo } from "../../github.ts";
-import { linkAll } from "../../linking.ts";
-import { readSources } from "../../sources.ts";
-import type { Syntax } from "../../syntax.ts";
-import { blocksText, componentOf, type Component } from "./components.ts";
-import { parseFacts, type FileFacts } from "./facts.ts";
+import { describe, expect, it } from "@jest/globals";
+import { testParse } from "../../../test/parser.ts";
+import { suiteSyntax } from "../../../test/suite-syntax.ts";
+import { valueOf } from "../../../test/result.ts";
+import { invariant } from "../../../vendor/es-toolkit.ts";
+import type { PrFile } from "../../github/github.ts";
+import { parseInputOf, resolveAll as resolvePr } from "../../pipeline/linking.ts";
+import type { PrRef } from "../../github/pr-ref.ts";
+import { readSources } from "../../pipeline/sources.ts";
+import { componentInput, componentOf } from "./components.ts";
+import { factsOf } from "./facts.ts";
+import type { FileFacts } from "./facts/file-facts.ts";
 import { resolveAll } from "./resolve.ts";
 
-let syntax: Syntax;
-beforeAll(async () => {
-    syntax = await testSyntax();
-});
+const syntax = suiteSyntax();
 
-/** A component's blocks as their code, `inner` marked, with its grammar; null when it isn't read. */
 const blocks = (path: string, lines: string[]) => {
     const text = lines.join("\n");
     const c = componentOf(path, text);
@@ -86,7 +86,7 @@ describe("a Vue component's blocks", () => {
             ["{{ <script>", "const a = 1", "</script>"],
             ["<script>", "const a = '\u0001'", "</script>"],
         ];
-        for (const lines of unread) expect([lines.join("⏎"), componentOf("A.vue", lines.join("\n"))]).toEqual([lines.join("⏎"), null]);
+        expect(unread.map((lines) => [lines.join("⏎"), componentOf("A.vue", lines.join("\n"))])).toEqual(unread.map((lines) => [lines.join("⏎"), null]));
     });
 
     it("are none in a template-only component, which is still read", () => {
@@ -119,29 +119,54 @@ describe("a Svelte component's blocks", () => {
             ["<script>", "let a = 1"],
             ["<style>p {}</style>", "<script>", "let a = 1", "</script>"],
         ];
-        for (const lines of unread) expect([lines.join("⏎"), componentOf("A.svelte", lines.join("\n"))]).toEqual([lines.join("⏎"), null]);
+        expect(unread.map((lines) => [lines.join("⏎"), componentOf("A.svelte", lines.join("\n"))])).toEqual(unread.map((lines) => [lines.join("⏎"), null]));
     });
 
-    it("are none in a markup-only component, and other files are no component", () => {
+    it("are none in a markup-only component", () => {
         expect(blocks("A.svelte", ["<h1>{title}</h1>"])).toEqual({ grammar: "typescript", code: [], generics: [] });
-        expect(componentOf("a.ts", "<script></script>")).toBeUndefined();
+    });
+});
+
+describe("which files are components", () => {
+    // The extension is the file name's, in any case: a dotted folder or a file named `vue` without one is no component.
+    it.each([
+        ["src/A.vue", true],
+        ["src/A.VUE", true],
+        ["src/A.Svelte", true],
+        ["a.ts", false],
+        ["vue", false],
+        ["src/svelte", false],
+        ["lib.vue/index", false],
+    ])("takes %s for a component: %s", (path, component) => {
+        expect(componentOf(path, "<script></script>") !== undefined).toBe(component);
     });
 });
 
 describe("the text a component is parsed as", () => {
     it("keeps its blocks and line breaks at their offsets, blanks the rest, and ends a block another follows with `;`", () => {
         const text = "<script>\nconst a = 1\n</script>\n<template>\n  <p>{{ a }}</p>\n</template>\n<script setup>\nf()\n</script>\n";
-        const parsed = blocksText(text, componentOf("A.vue", text) as Component);
+        const input = componentInput("A.vue", text);
+        invariant(input, "A.vue wasn't read");
+        const parsed = input.text;
         expect(parsed.length).toBe(text.length);
         expect(parsed.split("\n")).toEqual(["        ", "const a = 1", ";        ", "          ", "                ", "           ", "              ", "f()", "         ", ""]);
     });
 });
 
-const facts = (path: string, lines: string[]): FileFacts | null => parseFacts(syntax, path, lines.join("\n"));
+const facts = (path: string, lines: string[]): FileFacts | null => {
+    const text = lines.join("\n");
+    const input = parseInputOf(path, text);
+    const t = input && syntax().parse(path, text, input);
+    return t ? factsOf(path, t) : null;
+};
+const readFacts = (path: string, lines: string[]): FileFacts => {
+    const f = facts(path, lines);
+    invariant(f, `${path} wasn't read`);
+    return f;
+};
 
-/** Each reference in `from` as `line name → unit ids`, the files all read and changed. */
 const refs = (files: Record<string, string[]>, from: string): string[] => {
-    const all = Object.entries(files).map(([path, lines]) => facts(path, lines)!);
+    const all = Object.entries(files).map(([path, lines]) => readFacts(path, lines));
     const names = new Map(all.flatMap((f) => f.sites.map((s) => [`${f.path}:${s.start}`, s.name] as const)));
     return resolveAll(all, new Set(Object.keys(files)), { paths: () => [], builtin: () => null })
         .filter((r) => r.path === from)
@@ -150,13 +175,13 @@ const refs = (files: Record<string, string[]>, from: string): string[] => {
 
 describe("a component's units", () => {
     it("are the declarations of its blocks at their own lines, and the component itself, its file whole, named as its file", () => {
-        const f = facts("src/Card.vue", ["<template>", "  <p>{{ label() }}</p>", "</template>", "", '<script setup lang="ts">', "const props = defineProps<{ n: number }>()", "function label() {", "  return String(props.n)", "}", "</script>", ""])!;
+        const f = readFacts("src/Card.vue", ["<template>", "  <p>{{ label() }}</p>", "</template>", "", '<script setup lang="ts">', "const props = defineProps<{ n: number }>()", "function label() {", "  return String(props.n)", "}", "</script>", ""]);
         expect(f.units.map((u) => `${u.id} ${u.kind} ${u.name} ${u.startLine}-${u.endLine}`)).toEqual(["src/Card.vue:6 value props 6-6", "src/Card.vue:7 function label 7-9", "src/Card.vue:1 value Card.vue 1-10"]);
         expect(f.component?.unit.start).toBe(0);
     });
 
     it("take its outer block's `export default {…}` for its own: no card of its own, its functions and their groups (`methods: {…}`) the component's", () => {
-        const f = facts("src/A.vue", ["<script>", "export default {", "  name: 'A',", "  setup() { return {} },", "  methods: { save() {}, load: function () {} },", "  computed: { total() { return 1 } },", "}", "</script>", "<template><p /></template>"])!;
+        const f = readFacts("src/A.vue", ["<script>", "export default {", "  name: 'A',", "  setup() { return {} },", "  methods: { save() {}, load: function () {} },", "  computed: { total() { return 1 } },", "}", "</script>", "<template><p /></template>"]);
         expect(f.units.map((u) => `${u.id} ${u.name} ${u.parent ?? "-"}`)).toEqual([
             "src/A.vue:4 setup src/A.vue:1",
             "src/A.vue:5 methods src/A.vue:1",
@@ -234,7 +259,7 @@ describe("a component's names", () => {
                 "</script>",
             ],
         };
-        expect(facts("A.vue", files["A.vue"])!.units.map((u) => u.name)).toEqual(["props", "shown", "A.vue"]);
+        expect(readFacts("A.vue", files["A.vue"]).units.map((u) => u.name)).toEqual(["props", "shown", "A.vue"]);
         expect(refs(files, "A.vue")).toEqual(["3 props → A.vue:2", "3 props → A.vue:2"]);
     });
 
@@ -268,7 +293,7 @@ describe("a component's names", () => {
 describe("a Svelte component's types", () => {
     it("leave Svelte 4's `$$Generic` type parameters to no card, and a callback type's parameter names to no declaration", () => {
         const files = { "A.svelte": ['<script lang="ts">', "type T = $$Generic<string>", "type $$Props = { items: T[]; onClose: (settings?: number) => void }", "export let items: $$Props['items']", "let settings = $state(1)", "</script>"] };
-        expect(facts("A.svelte", files["A.svelte"])!.units.map((u) => u.name)).toEqual(["$$Props", "items", "settings", "A.svelte"]);
+        expect(readFacts("A.svelte", files["A.svelte"]).units.map((u) => u.name)).toEqual(["$$Props", "items", "settings", "A.svelte"]);
         expect(refs(files, "A.svelte")).toEqual(["4 $$Props → A.svelte:3"]);
     });
 });
@@ -301,7 +326,7 @@ describe("importing a component", () => {
         };
         const changed = (path: string): PrFile => ({ path, status: "modified", additions: 1, deletions: 0, patch: "@@ -1,1 +1,1 @@\n+x" });
         const asked: string[] = [];
-        const sources = await readSources([changed("src/Page.vue"), changed("src/main.ts")], async (path) => (asked.push(path), repo[path] ?? null), testParse);
+        const sources = await valueOf(readSources([changed("src/Page.vue"), changed("src/main.ts")], async (path) => (asked.push(path), repo[path] ?? null), testParse));
         expect([...sources.facts.keys()]).toEqual(["src/Page.vue", "src/main.ts", "src/Card.vue", "src/load.ts"]);
         expect(asked.filter((p) => p.includes("Card"))).toEqual(["src/Card.vue"]);
     });
@@ -324,11 +349,11 @@ describe("importing a component", () => {
             "src/use.ts": "import { count } from './Counter.svelte'\nexport const v = count()\n",
         };
         const changed = (path: string): PrFile => ({ path, status: "modified", additions: 1, deletions: 0, patch: "@@ -1,1 +1,1 @@\n+x" });
-        const pr = { ref: { owner: "o", repo: "r", number: 1 } } as PrInfo;
+        const pr: PrRef = { owner: "o", name: "r", number: 1 };
         const files = [changed("src/use.ts"), changed("src/Counter.svelte.ts")];
         const link = async (texts: Record<string, string>) => {
-            const sources = await readSources(files, async (path) => texts[path] ?? null, testParse);
-            return linkAll(pr, new Set(files.map((f) => f.path)), sources)
+            const sources = await valueOf(readSources(files, async (path) => texts[path] ?? null, testParse));
+            return resolvePr(pr, new Set(files.map((f) => f.path)), sources)
                 .filter((r) => r.path === "src/use.ts")
                 .map((r) => `${r.line} ${r.units.map((u) => u.id).join(" ")}`);
         };

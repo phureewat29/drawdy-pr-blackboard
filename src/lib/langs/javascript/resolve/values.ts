@@ -1,7 +1,7 @@
-/** What the linker knows an expression to be, and the few ways values combine. */
-
-import type { Unit } from "../../pack.ts";
-import type { FileFacts, Shape } from "../facts.ts";
+import { uniq } from "../../../../vendor/es-toolkit.ts";
+import type { CycleScope } from "../../../core/memo.ts";
+import type { Unit } from "../../../engine/pack.ts";
+import type { FileFacts, Shape } from "../facts/file-facts.ts";
 
 /** A class or constructor function has two sides: itself (static) and what it builds (instance). */
 export type Side = "static" | "instance";
@@ -9,7 +9,6 @@ export type Side = "static" | "instance";
 export type Val = {
     /** Declarations it names: what a reference to it links to. */
     units: Unit[];
-    /** Object shapes it has, for member lookup. */
     shapes: { shape: Shape; side: Side; file: FileFacts }[];
     /** A module's namespace object. */
     module?: string;
@@ -38,13 +37,13 @@ export const hasSides = (s: Shape): boolean => s.kind === "class" || s.kind === 
 
 /** What a value of several types at once has (`A & B`): the known ones' members, unknown while any is; a union type's among them, a union of all. */
 export const intersect = (...vs: Val[]): Val => {
-    if (vs.some((v) => v.union || v.assigned)) return { units: [...new Set(vs.flatMap((v) => v.units))], shapes: [], union: vs.flatMap((v) => v.union ?? [v]) };
+    if (vs.some((v) => v.union || v.assigned)) return { units: uniq(vs.flatMap((v) => v.units)), shapes: [], union: vs.flatMap((v) => v.union ?? [v]) };
     const known = vs.filter((v) => !v.unknown);
     if (known.length === 0) return vs[0] ?? unknown("nothing");
     const module = known.find((v) => v.module)?.module;
     const why = vs.find((v) => v.unknown)?.unknown;
     return {
-        units: [...new Set(known.flatMap((v) => v.units))],
+        units: uniq(known.flatMap((v) => v.units)),
         shapes: known.flatMap((v) => v.shapes),
         ...(module ? { module } : {}),
         ...(why ? { unknown: why } : {}),
@@ -60,32 +59,20 @@ export const merge = (...vs: Val[]): Val => {
 };
 
 /** A value seen from one side of each class or constructor function it holds: `new C()` and `C.prototype` see the instance. */
-export const asSide = (v: Val, side: Side): Val =>
-    v.assigned
-        ? asSide(v.assigned[0], side)
-        : {
-              units: [],
-              shapes: v.shapes.map((s) => ({ ...s, side: hasSides(s.shape) ? side : s.side })),
-              ...(v.union ? { union: v.union.map((u) => asSide(u, side)) } : {}),
-              ...(v.unknown ? { unknown: v.unknown } : {}),
-              ...(v.external ? { external: v.external } : {}),
-              ...(v.uncertain ? { uncertain: v.uncertain } : {}),
-          };
-
-/**
- * A value per file and node, computed once. A node met again while its value
- * is being computed is a cycle, and unknown.
- */
-export const perNode = (missing: string, compute: (f: FileFacts, n: number) => Val) => {
-    const memo = new Map<FileFacts, Map<number, Val | null>>();
-    return (f: FileFacts, n: number): Val => {
-        if (n < 0) return unknown(missing);
-        let m = memo.get(f);
-        if (!m) memo.set(f, (m = new Map()));
-        if (m.has(n)) return m.get(n) ?? unknown("cycle");
-        m.set(n, null);
-        const v = compute(f, n);
-        m.set(n, v);
-        return v;
+export const asSide = (v: Val, side: Side): Val => {
+    if (v.assigned) return asSide(v.assigned[0], side);
+    return {
+        units: [],
+        shapes: v.shapes.map((s) => ({ ...s, side: hasSides(s.shape) ? side : s.side })),
+        ...(v.union ? { union: v.union.map((u) => asSide(u, side)) } : {}),
+        ...(v.unknown ? { unknown: v.unknown } : {}),
+        ...(v.external ? { external: v.external } : {}),
+        ...(v.uncertain ? { uncertain: v.uncertain } : {}),
     };
+};
+
+/** A value per file and node, cached in the scope; a node met again while its value is being computed is a cycle, and unknown. */
+export const perNode = ({ perKey }: CycleScope, missing: string, compute: (f: FileFacts, n: number) => Val) => {
+    const cached = perKey(unknown("cycle"), compute);
+    return (f: FileFacts, n: number): Val => (n < 0 ? unknown(missing) : cached(f, n));
 };

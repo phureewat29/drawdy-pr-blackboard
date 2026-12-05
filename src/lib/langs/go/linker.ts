@@ -1,10 +1,8 @@
-/** Go's linker: the shared rule-table linker (`anyfacts.ts`, `anylink.ts`) with Go's rule table (`rules.ts`), typing (`typing.ts`), modules (`modules.ts`) and build constraints (`build.ts`). */
-
-import type { RulesLinker } from "../pack.ts";
+import type { RulesLinker } from "../../engine/pack.ts";
 import { GO } from "./index.ts";
-import { goModsAbove } from "./modules.ts";
+import { goModsAbove, goModuleFiles } from "./modules.ts";
+import { GO_RESOLVER } from "./resolver.ts";
 import { GO_RULES } from "./rules.ts";
-import { GO_RESOLVER } from "./typing.ts";
 
 /** The units query: tree-sitter-go 0.25.0's `queries/tags.scm`, copied unchanged. */
 const UNITS = String.raw`(
@@ -51,7 +49,6 @@ const UNITS = String.raw`(
 (const_declaration (const_spec name: (identifier) @name))
 `;
 
-/** The `go.mod` above a changed file, the nearest that answers, which says where its module's imports start. */
 const configFiles = (path: string): string[][] => [goModsAbove(path)];
 
 export const GO_LINKER: RulesLinker = {
@@ -61,5 +58,6 @@ export const GO_LINKER: RulesLinker = {
     rules: GO_RULES,
     resolver: GO_RESOLVER,
     isImport: (t, n) => t.type[n] === "import_declaration",
+    moduleFiles: goModuleFiles,
     configFiles,
 };

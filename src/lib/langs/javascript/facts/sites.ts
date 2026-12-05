@@ -1,174 +1,174 @@
-/** Every identifier in a file that refers to something, and how: a call, a value, a type, a write, an import or an export. */
-
-import { child, lineOf, textOf, type Flat } from "../../../syntax.ts";
-import type { RefKind } from "../../pack.ts";
-import type { ExportEntry, Site } from "../facts.ts";
+import { child, eachNode, lineOf, textOf, type Flat } from "../../../engine/syntax.ts";
+import type { RefKind } from "../../../engine/pack.ts";
+import type { ExportEntry, ImportEntry, Site } from "./file-facts.ts";
 import { requireSpec, type Modules } from "./modules.ts";
-import { propName, unwrap } from "./nodes.ts";
+import { outermost, propName, unwrap } from "./nodes.ts";
 import type { Scopes } from "./scopes.ts";
 
 const TYPE_CONTEXT = new Set(["type_query", "nested_type_identifier", "type_annotation", "type_arguments", "implements_clause", "extends_type_clause", "type_predicate", "asserts"]);
-/** Nodes no type context reaches past. */
 const CONTEXT_ENDS = new Set(["statement_block", "arguments", "call_expression", "new_expression", "arrow_function", "pair", "variable_declarator", "assignment_expression", "class_body", "formal_parameters", "binary_expression", "ternary_expression"]);
 const ASSIGN = new Set(["assignment_expression", "augmented_assignment_expression"]);
 const JSX_TAGS = new Set(["jsx_opening_element", "jsx_self_closing_element", "jsx_closing_element"]);
-/** What a reference sees through to the expression it is used as. */
 const SEE_THROUGH = new Set(["parenthesized_expression", "non_null_expression", "as_expression"]);
 const PATTERNS = new Set(["object_pattern", "pair_pattern", "array_pattern", "shorthand_property_identifier_pattern", "object_assignment_pattern", "assignment_pattern", "rest_pattern"]);
 
-/** The declarator a name in a binding pattern belongs to, or -1. */
 const enclosingDeclarator = (t: Flat, n: number): number => {
-    for (let a = t.parent[n]; a >= 0; a = t.parent[a]) {
-        if (t.type[a] === "variable_declarator") return a;
-        if (!PATTERNS.has(t.type[a])) return -1;
-    }
-    return -1;
+    const a = t.parent[n];
+    if (a < 0) return -1;
+    if (t.type[a] === "variable_declarator") return a;
+    return PATTERNS.has(t.type[a]) ? enclosingDeclarator(t, a) : -1;
 };
 
-/** Whether a declarator destructures a `require()`. */
 const requires = (t: Flat, declarator: number) => declarator >= 0 && requireSpec(t, child(t, declarator, "value"), null) !== null;
 
-export const sitesOf = (t: Flat, scopes: Scopes, modules: Modules): Site[] => {
-    const sites: Site[] = [];
-    const importByNode = new Map(modules.imports.map((i) => [i.node, i]));
-    const exportByName = new Map<number, ExportEntry>();
-    for (const e of modules.exports) if (e.kind === "local" || e.kind === "reexport") exportByName.set(e.nameNode, e);
-    const push = (node: number, name: string, ref: RefKind, form: Site["form"], extra: Partial<Site> = {}) => {
-        const start = t.start[node];
-        sites.push({ node, start, line: lineOf(t, start), name, ref, form, scope: scopes.all[scopes.scopeIds[node]], receiver: -1, ...extra });
-    };
+const valueKind = (t: Flat, id: number): RefKind => {
+    const p = t.parent[id];
+    const accessed = (t.type[p] === "member_expression" && t.field[id] === "property") || (t.type[p] === "subscript_expression" && t.field[id] === "index");
+    const e = outermost(t, accessed ? p : id, SEE_THROUGH);
+    const pt = t.type[t.parent[e]];
+    if ((pt === "call_expression" && t.field[e] === "function") || (pt === "new_expression" && t.field[e] === "constructor") || pt === "decorator") return "call";
+    if (JSX_TAGS.has(pt) && t.field[e] === "name") return "jsx";
+    if (ASSIGN.has(pt) && t.field[e] === "left") return "write";
+    return "value";
+};
 
-    /** What a value-position reference is: a call, a write, a JSX tag or a plain value. */
-    const valueKind = (id: number): RefKind => {
-        let e = id;
-        const p0 = t.parent[e];
-        if ((t.type[p0] === "member_expression" && t.field[e] === "property") || (t.type[p0] === "subscript_expression" && t.field[e] === "index")) e = p0;
-        while (SEE_THROUGH.has(t.type[t.parent[e]])) e = t.parent[e];
-        const pt = t.type[t.parent[e]];
-        if ((pt === "call_expression" && t.field[e] === "function") || (pt === "new_expression" && t.field[e] === "constructor") || pt === "decorator") return "call";
-        if (JSX_TAGS.has(pt) && t.field[e] === "name") return "jsx";
-        if (ASSIGN.has(pt) && t.field[e] === "left") return "write";
-        return "value";
-    };
-    /** Import, export, type and `extends` positions, which outrank how the value is used. */
-    const contextKind = (id: number): RefKind | null => {
-        for (let a = t.parent[id]; a >= 0; a = t.parent[a]) {
-            const at = t.type[a];
-            if (at === "import_statement") return "import";
-            if (at === "export_statement") {
-                if (child(t, a, "declaration") >= 0) break;
-                const v = child(t, a, "value");
-                if (v >= 0) {
-                    if (unwrap(t, v) === id) return "export";
-                    break;
-                }
-                return child(t, a, "source") >= 0 ? "import" : "export";
-            }
-            if (at === "variable_declarator") {
-                const nm = child(t, a, "name");
-                if (requires(t, a) && nm >= 0 && t.type[nm] !== "identifier") return "import";
-                break;
-            }
-            if (at === "statement_block" || at === "program") break;
+/** The import or export statement a name is part of, a destructured `require()` among them; `a`, the node reached walking up. */
+const moduleContext = (t: Flat, id: number, a = t.parent[id]): RefKind | null => {
+    if (a < 0) return null;
+    switch (t.type[a]) {
+        case "import_statement":
+            return "import";
+        case "export_statement": {
+            if (child(t, a, "declaration") >= 0) return null;
+            const v = child(t, a, "value");
+            if (v >= 0) return unwrap(t, v) === id ? "export" : null;
+            return child(t, a, "source") >= 0 ? "import" : "export";
         }
-        for (let a = t.parent[id]; a > 0; a = t.parent[a]) {
-            const at = t.type[a];
-            if (at === "extends_clause") return t.field[id] === "value" || t.parent[id] === a ? "extends" : "type";
-            if (at === "class_heritage") return "extends";
-            if (TYPE_CONTEXT.has(at)) return "type";
-            if (at.endsWith("_statement") || CONTEXT_ENDS.has(at) || (at === "member_expression" && !TYPE_CONTEXT.has(t.type[t.parent[a]] ?? ""))) break;
+        case "variable_declarator": {
+            const nm = child(t, a, "name");
+            return requires(t, a) && nm >= 0 && t.type[nm] !== "identifier" ? "import" : null;
         }
-        return null;
-    };
+        case "statement_block":
+        case "program":
+            return null;
+    }
+    return moduleContext(t, id, t.parent[a]);
+};
 
-    const identifier = (n: number) => {
-        const p = t.parent[n];
-        const pt = t.type[p];
-        const name = textOf(t, n);
-        switch (pt) {
-            // An import specifier's imported name refers to the other module's export.
-            case "import_specifier": {
-                const entry = importByNode.get(n);
-                if (t.field[n] === "name" && entry) push(n, entry.imported, "import", "import", { importEntry: entry });
-                return;
-            }
-            case "import_clause": {
-                const entry = importByNode.get(n);
-                if (entry) push(n, name, "import", "import", { importEntry: entry });
-                return;
-            }
-            case "namespace_import":
-            case "import_require_clause":
-            case "namespace_export":
-            case "nested_identifier":
-            case "internal_module":
-            case "module":
-                return;
-            case "export_specifier": {
-                const e = exportByName.get(n);
-                if (t.field[n] === "name" && e) push(n, name, e.kind === "reexport" ? "import" : "export", "export", { exportEntry: e });
-                return;
-            }
-        }
-        const b = scopes.bindingOfName.get(n);
-        if (b) {
-            // A destructured require: `const { a: x } = require('m')` names m's export a.
-            if (b.path && b.path.length > 0 && requires(t, enclosingDeclarator(t, n))) push(pt === "pair_pattern" ? child(t, p, "key") : n, b.path[b.path.length - 1], "import", "require", { keyPath: b.path });
-            return;
-        }
-        // An intrinsic element, `<div>`, names nothing.
-        if (JSX_TAGS.has(pt) && /^[a-z]/.test(name)) return;
-        if (pt === "nested_type_identifier" && t.field[n] === "module") push(n, name, "type", "bare");
-        else push(n, name, contextKind(n) ?? valueKind(n), "bare");
-    };
-    const typeIdentifier = (n: number) => {
-        if (scopes.bindingOfName.has(n)) return;
-        const p = t.parent[n];
-        const ctx = contextKind(n);
-        if (t.type[p] !== "nested_type_identifier") push(n, textOf(t, n), ctx === "import" || ctx === "export" || ctx === "extends" ? ctx : "type", "bare");
-        else if (t.field[n] === "name") push(n, textOf(t, n), ctx === "import" ? "import" : "type", "member", { receiver: child(t, p, "module") });
-    };
-    /** `{ a } = require('m')` names m's export a; any other shorthand pattern writes its name. */
-    const shorthandPattern = (n: number) => {
-        const b = scopes.bindingOfName.get(n);
-        if (!b) push(n, textOf(t, n), "write", "bare");
-        else if (b.path && requires(t, enclosingDeclarator(t, n))) push(n, textOf(t, n), "import", "require", { keyPath: b.path });
-    };
-    const property = (n: number) => {
-        const p = t.parent[n];
-        if (t.type[p] !== "member_expression" || t.field[n] !== "property") return;
-        const ctx = contextKind(n);
-        push(n, textOf(t, n), ctx === "type" ? "type" : ctx === "import" || ctx === "export" ? ctx : valueKind(n), "member", { receiver: child(t, p, "object") });
-    };
-    /** `x["name"]`, an identifier as a string: the site starts after the quote. */
-    const stringIndex = (n: number) => {
-        const p = t.parent[n];
-        const name = propName(t, n);
-        if (t.type[p] === "subscript_expression" && t.field[n] === "index" && /^[A-Za-z_$#][\w$]*$/.test(name)) push(n, name, valueKind(n), "member", { receiver: child(t, p, "object"), start: t.start[n] + 1 });
-    };
+/** Import, export, type and `extends` positions, which outrank how the value is used. */
+const contextKind = (t: Flat, id: number): RefKind | null => moduleContext(t, id) ?? typeContext(t, id);
 
-    for (let n = 1; n < t.count; n++) {
-        switch (t.type[n]) {
-            case "identifier":
-                identifier(n);
-                break;
-            case "type_identifier":
-                typeIdentifier(n);
-                break;
-            case "shorthand_property_identifier":
-                push(n, textOf(t, n), contextKind(n) ?? "value", "bare");
-                break;
-            case "shorthand_property_identifier_pattern":
-                shorthandPattern(n);
-                break;
-            case "property_identifier":
-            case "private_property_identifier":
-                property(n);
-                break;
-            case "string":
-                stringIndex(n);
-                break;
+const typeContext = (t: Flat, id: number, a = t.parent[id]): RefKind | null => {
+    if (a <= 0) return null;
+    const at = t.type[a];
+    if (at === "extends_clause") return t.field[id] === "value" || t.parent[id] === a ? "extends" : "type";
+    if (at === "class_heritage") return "extends";
+    if (TYPE_CONTEXT.has(at)) return "type";
+    if (at.endsWith("_statement") || CONTEXT_ENDS.has(at) || (at === "member_expression" && !TYPE_CONTEXT.has(t.type[t.parent[a]] ?? ""))) return null;
+    return typeContext(t, id, t.parent[a]);
+};
+
+type SiteContext = { t: Flat; scopes: Scopes; importByNode: ReadonlyMap<number, ImportEntry>; exportByName: ReadonlyMap<number, ExportEntry> };
+
+const siteAt = ({ t, scopes }: SiteContext, node: number, name: string, ref: RefKind, form: Site["form"], extra: Partial<Site> = {}): Site => {
+    const start = t.start[node];
+    return { node, start, line: lineOf(t, start), name, ref, form, scope: scopes.all[scopes.scopeIds[node]], receiver: -1, ...extra };
+};
+
+const identifierSite = (c: SiteContext, n: number): Site | undefined => {
+    const { t, scopes } = c;
+    const p = t.parent[n];
+    const pt = t.type[p];
+    const name = textOf(t, n);
+    switch (pt) {
+        // An import specifier's imported name refers to the other module's export.
+        case "import_specifier": {
+            const entry = c.importByNode.get(n);
+            return t.field[n] === "name" && entry ? siteAt(c, n, entry.imported, "import", "import", { importEntry: entry }) : undefined;
+        }
+        case "import_clause": {
+            const entry = c.importByNode.get(n);
+            return entry ? siteAt(c, n, name, "import", "import", { importEntry: entry }) : undefined;
+        }
+        case "namespace_import":
+        case "import_require_clause":
+        case "namespace_export":
+        case "nested_identifier":
+        case "internal_module":
+        case "module":
+            return undefined;
+        case "export_specifier": {
+            const e = c.exportByName.get(n);
+            return t.field[n] === "name" && e ? siteAt(c, n, name, e.kind === "reexport" ? "import" : "export", "export", { exportEntry: e }) : undefined;
         }
     }
+    const b = scopes.bindingOfName.get(n);
+    if (b) return requireSite(c, n, b.path);
+    // An intrinsic element, `<div>`, names nothing.
+    if (JSX_TAGS.has(pt) && /^[a-z]/.test(name)) return undefined;
+    if (pt === "nested_type_identifier" && t.field[n] === "module") return siteAt(c, n, name, "type", "bare");
+    return siteAt(c, n, name, contextKind(t, n) ?? valueKind(t, n), "bare");
+};
+
+/** A destructured require: `const { a: x } = require('m')` names m's export a. A name declared otherwise is no site. */
+const requireSite = (c: SiteContext, n: number, path: string[] | undefined): Site | undefined => {
+    const { t } = c;
+    const p = t.parent[n];
+    if (!path || path.length === 0 || !requires(t, enclosingDeclarator(t, n))) return undefined;
+    return siteAt(c, t.type[p] === "pair_pattern" ? child(t, p, "key") : n, path[path.length - 1], "import", "require", { keyPath: path });
+};
+
+const typeIdentifierSite = (c: SiteContext, n: number): Site | undefined => {
+    const { t } = c;
+    if (c.scopes.bindingOfName.has(n)) return undefined;
+    const p = t.parent[n];
+    const kind = contextKind(t, n);
+    if (t.type[p] !== "nested_type_identifier") return siteAt(c, n, textOf(t, n), kind === "import" || kind === "export" || kind === "extends" ? kind : "type", "bare");
+    return t.field[n] === "name" ? siteAt(c, n, textOf(t, n), kind === "import" ? "import" : "type", "member", { receiver: child(t, p, "module") }) : undefined;
+};
+
+/** `{ a } = require('m')` names m's export a; any other shorthand pattern writes its name. */
+const shorthandPatternSite = (c: SiteContext, n: number): Site | undefined => {
+    const { t } = c;
+    const b = c.scopes.bindingOfName.get(n);
+    if (!b) return siteAt(c, n, textOf(t, n), "write", "bare");
+    return b.path && requires(t, enclosingDeclarator(t, n)) ? siteAt(c, n, textOf(t, n), "import", "require", { keyPath: b.path }) : undefined;
+};
+
+const propertySite = (c: SiteContext, n: number): Site | undefined => {
+    const { t } = c;
+    const p = t.parent[n];
+    if (t.type[p] !== "member_expression" || t.field[n] !== "property") return undefined;
+    const kind = contextKind(t, n);
+    return siteAt(c, n, textOf(t, n), kind === "type" || kind === "import" || kind === "export" ? kind : valueKind(t, n), "member", { receiver: child(t, p, "object") });
+};
+
+/** `x["name"]`, an identifier as a string: the site starts after the quote. */
+const stringIndexSite = (c: SiteContext, n: number): Site | undefined => {
+    const { t } = c;
+    const p = t.parent[n];
+    const name = propName(t, n);
+    if (t.type[p] !== "subscript_expression" || t.field[n] !== "index" || !/^[A-Za-z_$#][\w$]*$/.test(name)) return undefined;
+    return siteAt(c, n, name, valueKind(t, n), "member", { receiver: child(t, p, "object"), start: t.start[n] + 1 });
+};
+
+const SITE_READERS = new Map<string, (c: SiteContext, n: number) => Site | undefined>([
+    ["identifier", identifierSite],
+    ["type_identifier", typeIdentifierSite],
+    ["shorthand_property_identifier", (c, n) => siteAt(c, n, textOf(c.t, n), contextKind(c.t, n) ?? "value", "bare")],
+    ["shorthand_property_identifier_pattern", shorthandPatternSite],
+    ["property_identifier", propertySite],
+    ["private_property_identifier", propertySite],
+    ["string", stringIndexSite],
+]);
+
+export const sitesOf = (t: Flat, scopes: Scopes, modules: Modules): Site[] => {
+    const named = modules.exports.flatMap((e) => (e.kind === "local" || e.kind === "reexport" ? [[e.nameNode, e] as const] : []));
+    const c: SiteContext = { t, scopes, importByNode: new Map(modules.imports.map((i) => [i.node, i])), exportByName: new Map(named) };
+    const sites: Site[] = [];
+    eachNode(t, (n) => {
+        const site = n > 0 ? SITE_READERS.get(t.type[n])?.(c, n) : undefined;
+        if (site) sites.push(site);
+    });
     return sites;
 };

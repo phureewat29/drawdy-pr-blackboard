@@ -1,6 +1,4 @@
-/** Rust: linked by its rule table (`linker.ts`); a method's card is named for its type, `Request::new()`, an impl block's `impl Request`. */
-
-import type { LanguagePack } from "../pack.ts";
+import type { LanguagePack } from "../../engine/pack.ts";
 
 export const RUST: LanguagePack = {
     id: "rs",

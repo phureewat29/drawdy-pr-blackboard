@@ -1,9 +1,9 @@
-/** Rust's linker: the shared rule-table linker (`anyfacts.ts`, `anylink.ts`) with Rust's rule table (`rules.ts`) and typing (`typing.ts`). Names resolve only inside their own file, since the crate's `mod` tree isn't read. */
+/** Names resolve only inside their own file, since the crate's `mod` tree isn't read. */
 
-import type { RulesLinker } from "../pack.ts";
+import type { RulesLinker } from "../../engine/pack.ts";
 import { RUST } from "./index.ts";
+import { RUST_RESOLVER } from "./resolver.ts";
 import { RUST_RULES } from "./rules.ts";
-import { RUST_RESOLVER } from "./typing.ts";
 
 /** The units query: tree-sitter-rust 0.24.0's `queries/tags.scm`, copied unchanged. */
 const UNITS = String.raw`; ADT definitions

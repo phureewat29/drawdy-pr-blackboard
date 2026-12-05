@@ -1,12 +1,10 @@
-/** Java's linker: the shared file index (`anyfacts.ts`) with Java's rule table (`rules.ts`), and a resolver of its own (`resolver.ts`), since Java's names follow the JLS; what its names need is read by `wants.ts`. */
-
-import type { RulesLinker } from "../pack.ts";
+import type { RulesLinker } from "../../engine/pack.ts";
 import { JAVA } from "./index.ts";
 import { JAVA_RESOLVER } from "./resolver.ts";
 import { JAVA_RULES } from "./rules.ts";
 import { javaWants } from "./wants.ts";
 
-/** The units query: tree-sitter-java 0.23.5's `queries/tags.scm`, copied unchanged. */
+/** tree-sitter-java 0.23.5's `queries/tags.scm`, copied unchanged. */
 const UNITS = String.raw`(class_declaration
   name: (identifier) @name) @definition.class
 

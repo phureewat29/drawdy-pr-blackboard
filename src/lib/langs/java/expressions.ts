@@ -1,170 +1,185 @@
-/**
- * What a Java expression is: its static type, which tells overloads apart
- * (`exprType`), and what it is as a receiver (`exprVal`): a value of a type
- * read, a type, or a package. A name before `.` is a variable (a local, a
- * parameter, a field of a class around it, a static import's field), then
- * a type, then a package (JLS 6.5.2). Expressions and calls (`calls.ts`)
- * resolve each other: a call's receiver and arguments are expressions, and
- * a call is one.
- */
+// `exprType`, `exprVal` and `callOf` resolve each other: each is cached per node, a cycle reading as not known.
 
-import type { GBinding, GScope } from "../../anyfacts.ts";
-import { child, namedChildren, textOf } from "../../syntax.ts";
-import { callOf, resultView } from "./calls.ts";
-import { perNode, type JFile, type JType } from "./files.ts";
-import { boundOf, fieldStatic, fieldType } from "./generics.ts";
-import { fieldOf, type JField, type JMethod } from "./members.ts";
-import { anonymousBody, code, dimsOf, namesOf, qualifiedCreation, typeParts } from "./nodes.ts";
-import { classAround, inBody, scopeOf, typeParameterOf, variablesSeen } from "./scopes.ts";
+import { memoize } from "../../../vendor/es-toolkit.ts";
+import type { RulesBinding, RulesScope } from "../../engine/rule-table.ts";
+import { firstResult } from "../../core/lists.ts";
+import { lookup } from "../../core/maps.ts";
+import { cycleScope } from "../../core/memo.ts";
+import { child, namedChildren, textOf, type Flat } from "../../engine/syntax.ts";
+import type { Recv } from "./access.ts";
+import { pick, resultView, unqualified, type Args } from "./calls.ts";
+import { isIface, type JFile, type JType } from "./files.ts";
+import { boundOf } from "./generics.ts";
+import type { Lib } from "./library.ts";
+import { fieldOf, fieldStatic, fieldType, methodsOf, type JField, type JMethod } from "./members.ts";
+import { anonymousBody, argCount, dimsOf, namesOf, qualifiedCreation, typeParts } from "./nodes.ts";
+import { classAround, inBody, scopesUp, typeParameterOf, variablesSeen } from "./scopes.ts";
 import { bindingDims, staticType } from "./signatures.ts";
 import { promote, promoted, refTo, sameType, UNTYPED, type SType } from "./static-types.ts";
 import { fqnType, memberType, ownerOf, resolveParts, superclassOf, typeName, typeOfNode, type TypeRes } from "./type-names.ts";
 
-/** What an expression is: a value of a type (null: not one read), a type, a package, or nothing sure. */
-export type Val = { k: "value"; t: JType | null } | { k: "type"; res: TypeRes } | { k: "package"; name: string } | { k: "unknown" };
+/** The three share one scope per program: the one object every JFile of it holds. */
+const scopeOf = memoize((_: JFile["program"]) => cycleScope(), { cache: new WeakMap() });
+const perKey = <V>(cycle: V, make: (file: JFile, n: number) => V): ((file: JFile, n: number) => V) => {
+    const cacheOf = memoize((p: JFile["program"]) => scopeOf(p).perKey(cycle, make), { cache: new WeakMap() });
+    return (file, n) => cacheOf(file.program)(file, n);
+};
+
+/** `value`'s type is null where it isn't one read. */
+type Val = { k: "value"; t: JType | null } | { k: "type"; res: TypeRes } | { k: "package"; name: string } | { k: "unknown" };
 const UNSURE: Val = { k: "unknown" };
 
-/** The class a value or a type is, where it is one read. */
-export const typeOf = (v: Val): JType | null => (v.k === "value" ? v.t : v.k === "type" && v.res.k === "type" ? v.res.t : null);
+export const typeOf = (v: Val): JType | null => {
+    if (v.k === "value") return v.t;
+    return v.k === "type" && v.res.k === "type" ? v.res.t : null;
+};
 
 const STRING: SType = { k: "ref", key: "java.lang.String" };
 const BOOLEAN: SType = { k: "prim", name: "boolean" };
+const BOOLEAN_OPERATORS: ReadonlySet<string> = new Set(["==", "!=", "<", ">", "<=", ">=", "&&", "||"]);
+const LAMBDA_PARAMETERS: ReadonlySet<string> = new Set(["identifier", "formal_parameter", "spread_parameter"]);
 
-/** An expression's static type, where the code shows it: a literal, `this`, a creation, a cast, a variable's or a field's written type, a method's written result. */
-export const exprType: (jf: JFile, e: number) => SType = perNode(UNTYPED, (jf, e) => {
-    const t = jf.t;
-    if (e < 0) return UNTYPED;
-    const text = () => textOf(t, e);
-    switch (t.type[e]) {
-        case "decimal_integer_literal":
-        case "hex_integer_literal":
-        case "octal_integer_literal":
-        case "binary_integer_literal":
-            return { k: "prim", name: /[lL]$/.test(text()) ? "long" : "int" };
-        case "decimal_floating_point_literal":
-        case "hex_floating_point_literal":
-            return { k: "prim", name: /[fF]$/.test(text()) ? "float" : "double" };
-        case "character_literal":
-            return { k: "prim", name: "char" };
-        case "true":
-        case "false":
-        case "instanceof_expression":
-            return BOOLEAN;
-        case "string_literal":
-            return STRING;
-        case "null_literal":
-            return { k: "null" };
-        case "class_literal":
-            return { k: "ref", key: "java.lang.Class" };
-        case "lambda_expression": {
-            const ps = child(t, e, "parameters");
-            return { k: "fn", arity: ps < 0 ? 0 : t.type[ps] === "identifier" ? 1 : namedChildren(t, ps).filter((c) => t.type[c] === "identifier" || t.type[c] === "formal_parameter" || t.type[c] === "spread_parameter").length };
+const lambdaArity = (t: Flat, e: number): number => {
+    const ps = child(t, e, "parameters");
+    if (ps < 0) return 0;
+    if (t.type[ps] === "identifier") return 1;
+    return namedChildren(t, ps).filter((c) => LAMBDA_PARAMETERS.has(t.type[c])).length;
+};
+
+const intLiteral = (jf: JFile, e: number): SType => ({ k: "prim", name: /[lL]$/.test(textOf(jf.t, e)) ? "long" : "int" });
+const floatLiteral = (jf: JFile, e: number): SType => ({ k: "prim", name: /[fF]$/.test(textOf(jf.t, e)) ? "float" : "double" });
+const isBoolean = (): SType => BOOLEAN;
+const firstChildType = (jf: JFile, e: number): SType => exprType(jf, namedChildren(jf.t, e)[0] ?? -1);
+
+const EXPR_TYPES = lookup<(jf: JFile, e: number) => SType>({
+    decimal_integer_literal: intLiteral,
+    hex_integer_literal: intLiteral,
+    octal_integer_literal: intLiteral,
+    binary_integer_literal: intLiteral,
+    decimal_floating_point_literal: floatLiteral,
+    hex_floating_point_literal: floatLiteral,
+    character_literal: () => ({ k: "prim", name: "char" }),
+    true: isBoolean,
+    false: isBoolean,
+    instanceof_expression: isBoolean,
+    string_literal: () => STRING,
+    null_literal: () => ({ k: "null" }),
+    class_literal: () => ({ k: "ref", key: "java.lang.Class" }),
+    lambda_expression: (jf, e) => ({ k: "fn", arity: lambdaArity(jf.t, e) }),
+    method_reference: () => ({ k: "fn", arity: null }),
+    this: (jf, e) => {
+        const c = classAround(jf, e);
+        return c ? refTo(c) : UNTYPED;
+    },
+    parenthesized_expression: firstChildType,
+    cast_expression: (jf, e) => {
+        const t = jf.t;
+        const types = namedChildren(t, e).filter((c) => t.field[c] === "type");
+        return types.length === 1 ? staticType(jf, types[0]) : UNTYPED;
+    },
+    object_creation_expression: (jf, e) => {
+        const t = jf.t;
+        const body = anonymousBody(t, e);
+        const anon = body !== undefined ? jf.byNode.get(body) : undefined;
+        if (anon) return refTo(anon);
+        return qualifiedCreation(t, e) ? UNTYPED : staticType(jf, child(t, e, "type"));
+    },
+    array_creation_expression: (jf, e) => {
+        const t = jf.t;
+        return staticType(jf, child(t, e, "type"), namedChildren(t, e).filter((c) => t.field[c] === "dimensions").reduce((n, c) => n + dimsOf(t, c), 0));
+    },
+    identifier: (jf, e) => variableType(jf, e, textOf(jf.t, e)),
+    field_access: (jf, e) => {
+        const t = jf.t;
+        const obj = child(t, e, "object");
+        const field = child(t, e, "field");
+        if (t.type[field] === "this") {
+            const q = exprVal(jf, obj);
+            return q.k === "type" && q.res.k === "type" ? refTo(q.res.t) : UNTYPED;
         }
-        case "method_reference":
-            return { k: "fn", arity: null };
-        case "this": {
-            const c = classAround(jf, e);
-            return c ? refTo(c) : UNTYPED;
-        }
-        case "parenthesized_expression":
-            return exprType(jf, code(t, e)[0] ?? -1);
-        case "cast_expression": {
-            const types = namedChildren(t, e).filter((c) => t.field[c] === "type");
-            return types.length === 1 ? staticType(jf, types[0]) : UNTYPED;
-        }
-        case "object_creation_expression": {
-            const body = anonymousBody(t, e);
-            const anon = body !== undefined ? jf.byNode.get(body) : undefined;
-            if (anon) return refTo(anon);
-            return qualifiedCreation(t, e) ? UNTYPED : staticType(jf, child(t, e, "type"));
-        }
-        case "array_creation_expression":
-            return staticType(jf, child(t, e, "type"), namedChildren(t, e).filter((c) => t.field[c] === "dimensions").reduce((n, c) => n + dimsOf(t, c), 0));
-        case "identifier":
-            return variableType(jf, e, text());
-        case "field_access": {
-            const obj = child(t, e, "object");
-            const field = child(t, e, "field");
-            if (t.type[field] === "this") {
-                const q = exprVal(jf, obj);
-                return q.k === "type" && q.res.k === "type" ? refTo(q.res.t) : UNTYPED;
-            }
-            const T = typeOf(t.type[obj] === "super" ? superVal(jf, obj) : exprVal(jf, obj));
-            const fd = T ? fieldOf(T, textOf(t, field)) : { complete: false };
-            const self = selfOf(jf, obj);
-            return T && fd.found && fd.found !== "unknown" ? fieldStatic(self ?? T, fd.found, self !== null) : UNTYPED;
-        }
-        case "method_invocation": {
-            const m = callOf(jf, child(t, e, "name"));
-            if (!m || m.node < 0 || "fqn" in m.owner) return UNTYPED;
-            const rt = child(m.owner.file.t, m.node, "type");
-            const bound = resultView(jf, child(t, e, "name"), m, rt);
-            return bound ? refTo(bound) : rt >= 0 ? staticType(m.owner.file, rt) : UNTYPED;
-        }
-        case "array_access": {
-            const a = exprType(jf, child(t, e, "array"));
-            return a.k === "array" ? a.elem : UNTYPED;
-        }
-        case "binary_expression": {
-            const op = t.type[child(t, e, "operator")];
-            if (["==", "!=", "<", ">", "<=", ">=", "&&", "||"].includes(op)) return BOOLEAN;
-            const a = exprType(jf, child(t, e, "left"));
-            const b = exprType(jf, child(t, e, "right"));
-            if (op === "+" && ((a.k === "ref" && a.key === STRING.key) || (b.k === "ref" && b.key === STRING.key))) return STRING;
-            return a.k === "prim" && b.k === "prim" ? promoted(a.name, b.name, op) : UNTYPED;
-        }
-        case "unary_expression": {
-            const op = t.type[child(t, e, "operator")];
-            if (op === "!") return BOOLEAN;
-            const a = exprType(jf, child(t, e, "operand"));
-            return a.k === "prim" && a.name !== "boolean" ? { k: "prim", name: promote(a.name) } : UNTYPED;
-        }
-        case "update_expression":
-            return exprType(jf, code(t, e)[0] ?? -1);
-        case "assignment_expression":
-            return exprType(jf, child(t, e, "left"));
-        case "ternary_expression": {
-            const a = exprType(jf, child(t, e, "consequence"));
-            const b = exprType(jf, child(t, e, "alternative"));
-            return sameType(a, b) ? a : UNTYPED;
-        }
-        default:
-            return UNTYPED;
-    }
+        const T = typeOf(t.type[obj] === "super" ? superVal(jf, obj) : exprVal(jf, obj));
+        const fd = T ? fieldOf(T, textOf(t, field)) : { complete: false };
+        const self = selfOf(jf, obj);
+        return T && fd.found && fd.found !== "unknown" ? fieldStatic(self ?? T, fd.found, self !== null) : UNTYPED;
+    },
+    method_invocation: (jf, e) => {
+        const t = jf.t;
+        const m = callOf(jf, child(t, e, "name"));
+        if (!m || m.node < 0 || m.owner.k === "lib") return UNTYPED;
+        const rt = child(m.owner.file.t, m.node, "type");
+        const bound = resultView(jf, child(t, e, "name"), m, rt);
+        return bound ? refTo(bound) : staticType(m.owner.file, rt);
+    },
+    array_access: (jf, e) => {
+        const a = exprType(jf, child(jf.t, e, "array"));
+        return a.k === "array" ? a.elem : UNTYPED;
+    },
+    binary_expression: (jf, e) => {
+        const t = jf.t;
+        const op = t.type[child(t, e, "operator")];
+        if (BOOLEAN_OPERATORS.has(op)) return BOOLEAN;
+        const a = exprType(jf, child(t, e, "left"));
+        const b = exprType(jf, child(t, e, "right"));
+        if (op === "+" && ((a.k === "ref" && a.key === STRING.key) || (b.k === "ref" && b.key === STRING.key))) return STRING;
+        return a.k === "prim" && b.k === "prim" ? promoted(a.name, b.name, op) : UNTYPED;
+    },
+    unary_expression: (jf, e) => {
+        const t = jf.t;
+        const op = t.type[child(t, e, "operator")];
+        if (op === "!") return BOOLEAN;
+        const a = exprType(jf, child(t, e, "operand"));
+        return a.k === "prim" && a.name !== "boolean" ? { k: "prim", name: promote(a.name) } : UNTYPED;
+    },
+    update_expression: firstChildType,
+    assignment_expression: (jf, e) => exprType(jf, child(jf.t, e, "left")),
+    ternary_expression: (jf, e) => {
+        const a = exprType(jf, child(jf.t, e, "consequence"));
+        const b = exprType(jf, child(jf.t, e, "alternative"));
+        return sameType(a, b) ? a : UNTYPED;
+    },
 });
 
-/** The variable a simple name means at a node: a local or a parameter bound once, a field of a class around it; "unsure" where that can't be told, "imports" where the static imports decide. */
-type Variable = { k: "binding"; b: GBinding } | { k: "field"; T: JType; fd: JField | "unknown" } | { k: "unsure" } | { k: "imports" };
+/** Only where the code shows it. */
+const exprType: (jf: JFile, e: number) => SType = perKey(UNTYPED, (jf, e) => (e < 0 ? UNTYPED : (EXPR_TYPES(jf.t.type[e])?.(jf, e) ?? UNTYPED)));
+
+/** `imports`: the static imports decide. */
+type Variable = { k: "binding"; b: RulesBinding } | { k: "field"; T: JType; fd: JField | "unknown" } | { k: "unsure" } | { k: "imports" };
+
+const fieldIn = (jf: JFile, n: number, s: RulesScope, name: string): Variable | undefined => {
+    const T = jf.byNode.get(s.node);
+    if (!T) return { k: "unsure" };
+    if (!inBody(T, n)) return undefined;
+    const fd = fieldOf(T, name);
+    if (fd.found !== undefined) return { k: "field", T, fd: fd.found };
+    return fd.complete ? undefined : { k: "unsure" };
+};
 
 const variableAt = (jf: JFile, n: number, name: string): Variable => {
     const at = jf.t.start[n];
-    for (let s: GScope | null = scopeOf(jf, n); s; s = s.parent) {
-        const vs = variablesSeen(jf, s, name, at);
-        if (vs.length > 0) return vs.length === 1 ? { k: "binding", b: vs[0] } : { k: "unsure" };
-        if (s.kind === "class") {
-            const T = jf.byNode.get(s.node);
-            if (!T) return { k: "unsure" };
-            if (!inBody(T, n)) continue;
-            const fd = fieldOf(T, name);
-            if (fd.found !== undefined) return { k: "field", T, fd: fd.found };
-            if (!fd.complete) return { k: "unsure" };
-        }
-        if (s.kind === "module") break;
-    }
-    return { k: "imports" };
+    return (
+        firstResult(scopesUp(jf, n), (s): Variable | undefined => {
+            const vs = variablesSeen(jf, s, name, at);
+            if (vs.length > 0) return vs.length === 1 ? { k: "binding", b: vs[0] } : { k: "unsure" };
+            return s.kind === "class" ? fieldIn(jf, n, s, name) : undefined;
+        }) ?? { k: "imports" }
+    );
 };
 
-/** A name's static type where it is a variable: a local's or a parameter's written type (`var`: its value's), a field's. */
+const bindingType = (jf: JFile, b: RulesBinding): SType => {
+    if (b.typeNode >= 0) return staticType(jf, b.typeNode, bindingDims(jf.t, b));
+    return b.init >= 0 ? exprType(jf, b.init) : UNTYPED;
+};
+
 const variableType = (jf: JFile, n: number, name: string): SType => {
     const v = variableAt(jf, n, name);
-    if (v.k === "binding") return v.b.typeNode !== undefined ? staticType(jf, v.b.typeNode, bindingDims(jf.t, v.b)) : v.b.init !== undefined ? exprType(jf, v.b.init) : UNTYPED;
+    if (v.k === "binding") return bindingType(jf, v.b);
     if (v.k === "field") return v.fd === "unknown" ? UNTYPED : fieldStatic(v.T, v.fd, true);
     if (v.k === "unsure") return UNTYPED;
     const sf = staticField(jf, name);
     return sf && sf !== "unknown" ? sf.static() : UNTYPED;
 };
 
-/** A name before `.` or `::`, as the JLS reclassifies it: a variable, a static import's field, a type, then a package. */
+/** A name before `.` or `::` is a variable, a static import's field, a type, then a package (JLS 6.5.2). */
 export const nameVal = (jf: JFile, n: number, name: string): Val => {
     const v = variableAt(jf, n, name);
     if (v.k === "binding") return { k: "value", t: typeOfBinding(jf, v.b) };
@@ -174,140 +189,150 @@ export const nameVal = (jf: JFile, n: number, name: string): Val => {
     if (sf === null) return UNSURE;
     if (sf !== undefined) return { k: "value", t: sf === "unknown" ? null : sf.type() };
     const res = typeName(jf, n, name);
-    if (res.k === "none" && !res.fqn) return { k: "package", name };
-    return res.k === "param" || res.k === "unknown" ? UNSURE : { k: "type", res };
+    switch (res.k) {
+        case "param":
+        case "unknown":
+            return UNSURE;
+        case "none":
+            return res.fqn ? { k: "type", res } : { k: "package", name };
+        case "type":
+        case "lib":
+            return { k: "type", res };
+        default: {
+            const unread: never = res;
+            return unread;
+        }
+    }
 };
 
+/** "unknown": a JDK type's. */
+const isStaticField = (fd: JField | "unknown" | undefined): fd is JField | "unknown" => fd !== undefined && (fd === "unknown" || fd.isStatic);
+
 /**
- * The field a static import gives a simple name: a single import's, which
- * shadows the rest, else the one an on-demand import gives, as code that
- * compiles has no second; undefined where none does, null where that
- * isn't known.
+ * A single import's field shadows the rest; else an on-demand import's, as code that compiles has no second.
+ * Undefined where none gives one, null where that isn't known.
  */
 const staticField = (jf: JFile, name: string): JField | "unknown" | null | undefined => {
     // A field that isn't static is no static import's: the name is then the import's method or member type.
-    for (const i of jf.statics.filter((i) => i.local === name)) {
-        const c = ownerOf(fqnType(jf, namesOf(i.spec), true));
-        if (!c) return null;
-        const fd = fieldOf(c, name);
-        if (fd.found !== undefined && (fd.found === "unknown" || fd.found.isStatic)) return fd.found;
-        if (!fd.complete) return null;
-    }
-    let found: JField | "unknown" | undefined;
-    let known = true;
-    for (const i of jf.staticStars) {
+    const single = firstResult(
+        jf.statics.filter((i) => i.local === name),
+        (i): { field: JField | "unknown" | null } | undefined => {
+            const c = ownerOf(fqnType(jf, namesOf(i.spec), true));
+            if (!c) return { field: null };
+            const fd = fieldOf(c, name);
+            if (isStaticField(fd.found)) return { field: fd.found };
+            return fd.complete ? undefined : { field: null };
+        }
+    );
+    if (single) return single.field;
+    // Read in order, stopping at a second field: what is read depends on the order it is asked in.
+    const hits = jf.staticStars.reduce<{ found?: JField | "unknown"; complete: boolean }[] | null>((seen, i) => {
+        if (seen === null) return null;
         const c = ownerOf(fqnType(jf, namesOf(i.spec), true));
         const fd = c ? fieldOf(c, name) : { complete: false };
-        if (fd.found !== undefined && (fd.found === "unknown" || fd.found.isStatic)) {
-            if (found !== undefined && found !== fd.found) return null;
-            found = fd.found;
-        } else if (!fd.complete) known = false;
-    }
-    return found ?? (known ? undefined : null);
+        const first = seen.map((h) => h.found).find(isStaticField);
+        return isStaticField(fd.found) && first !== undefined && first !== fd.found ? null : [...seen, fd];
+    }, []);
+    if (hits === null) return null;
+    const found = hits.map((h) => h.found).find(isStaticField);
+    if (found !== undefined) return found;
+    return hits.every((h) => isStaticField(h.found) || h.complete) ? undefined : null;
 };
 
-const typeOfBinding = (jf: JFile, b: GBinding): JType | null => {
-    if (b.typeNode !== undefined) {
-        if (bindingDims(jf.t, b) > 0) return null;
-        // A variable of a type variable's type, which is free where the variable is: the variable's bound's members.
-        const t = jf.t;
-        const tp = t.type[b.typeNode] === "type_identifier" ? typeParameterOf(jf, b.typeNode, textOf(t, b.typeNode)) : -1;
-        return tp >= 0 ? boundOf(jf, tp) : typeOfNode(jf, b.typeNode);
-    }
-    if (b.init === undefined) return null;
+/** A variable of a type variable's type, which is free where the variable is: the variable's bound's members. */
+const declaredTypeOf = (jf: JFile, b: RulesBinding): JType | null => {
+    const t = jf.t;
+    if (bindingDims(t, b) > 0) return null;
+    const tp = t.type[b.typeNode] === "type_identifier" ? typeParameterOf(jf, b.typeNode, textOf(t, b.typeNode)) : -1;
+    return tp >= 0 ? boundOf(jf, tp) : typeOfNode(jf, b.typeNode);
+};
+
+const typeOfBinding = (jf: JFile, b: RulesBinding): JType | null => {
+    if (b.typeNode >= 0) return declaredTypeOf(jf, b);
+    if (b.init < 0) return null;
     const v = exprVal(jf, b.init);
     return v.k === "value" ? v.t : null;
 };
 
-/** What an expression is as a receiver: a value of a type, a type, a package. */
-export const exprVal: (jf: JFile, e: number) => Val = perNode(UNSURE, (jf, e) => {
-    const t = jf.t;
-    switch (t.type[e]) {
-        case "this":
-            return { k: "value", t: classAround(jf, e) };
-        case "identifier":
-            return nameVal(jf, e, textOf(t, e));
-        case "type_identifier":
-        case "generic_type":
-        case "scoped_type_identifier":
-            return { k: "type", res: resolveParts(jf, e, typeParts(t, e)) };
-        case "parenthesized_expression":
-            return exprVal(jf, code(t, e)[0] ?? -1);
-        case "cast_expression": {
-            const types = namedChildren(t, e).filter((c) => t.field[c] === "type");
-            return types.length === 1 ? { k: "value", t: typeOfNode(jf, types[0]) } : UNSURE;
+const typeNamed = (jf: JFile, e: number): Val => ({ k: "type", res: resolveParts(jf, e, typeParts(jf.t, e)) });
+
+const EXPR_VALS = lookup<(jf: JFile, e: number) => Val>({
+    this: (jf, e) => ({ k: "value", t: classAround(jf, e) }),
+    identifier: (jf, e) => nameVal(jf, e, textOf(jf.t, e)),
+    type_identifier: typeNamed,
+    generic_type: typeNamed,
+    scoped_type_identifier: typeNamed,
+    parenthesized_expression: (jf, e) => exprVal(jf, namedChildren(jf.t, e)[0] ?? -1),
+    cast_expression: (jf, e) => {
+        const t = jf.t;
+        const types = namedChildren(t, e).filter((c) => t.field[c] === "type");
+        return types.length === 1 ? { k: "value", t: typeOfNode(jf, types[0]) } : UNSURE;
+    },
+    object_creation_expression: (jf, e) => {
+        const t = jf.t;
+        const body = anonymousBody(t, e);
+        if (body !== undefined) return { k: "value", t: jf.byNode.get(body) ?? null };
+        return qualifiedCreation(t, e) ? UNSURE : { k: "value", t: typeOfNode(jf, child(t, e, "type")) };
+    },
+    field_access: (jf, e) => {
+        const t = jf.t;
+        const obj = child(t, e, "object");
+        const field = child(t, e, "field");
+        // `Outer.this`.
+        if (t.type[field] === "this") {
+            const q = exprVal(jf, obj);
+            return q.k === "type" && q.res.k === "type" ? { k: "value", t: q.res.t } : UNSURE;
         }
-        case "object_creation_expression": {
-            const body = anonymousBody(t, e);
-            if (body !== undefined) return { k: "value", t: jf.byNode.get(body) ?? null };
-            return qualifiedCreation(t, e) ? UNSURE : { k: "value", t: typeOfNode(jf, child(t, e, "type")) };
+        return memberVal(jf, t.type[obj] === "super" ? superVal(jf, obj) : exprVal(jf, obj), textOf(t, field), selfOf(jf, obj));
+    },
+    method_invocation: (jf, e) => {
+        const t = jf.t;
+        const m = callOf(jf, child(t, e, "name"));
+        if (!m || m.node < 0 || m.owner.k === "lib") return UNSURE;
+        // `Util.<Base>id(sub)`: the type argument written, not the argument's type.
+        const i = child(t, e, "type_arguments") < 0 ? identityArg(m) : -1;
+        if (i >= 0) {
+            const v = exprVal(jf, namedChildren(t, child(t, e, "arguments"))[i] ?? -1);
+            return v.k === "value" ? v : UNSURE;
         }
-        case "field_access": {
-            const obj = child(t, e, "object");
-            const field = child(t, e, "field");
-            // `Outer.this`.
-            if (t.type[field] === "this") {
-                const q = exprVal(jf, obj);
-                return q.k === "type" && q.res.k === "type" ? { k: "value", t: q.res.t } : UNSURE;
-            }
-            return memberVal(jf, t.type[obj] === "super" ? superVal(jf, obj) : exprVal(jf, obj), textOf(t, field), selfOf(jf, obj));
-        }
-        case "method_invocation": {
-            const m = callOf(jf, child(t, e, "name"));
-            if (!m || m.node < 0 || "fqn" in m.owner) return UNSURE;
-            // `Util.<Base>id(sub)`: the type argument written, not the argument's type.
-            const i = child(t, e, "type_arguments") < 0 ? identityArg(m) : -1;
-            if (i >= 0) {
-                const v = exprVal(jf, code(t, child(t, e, "arguments"))[i] ?? -1);
-                return v.k === "value" ? v : UNSURE;
-            }
-            const rt = child(m.owner.file.t, m.node, "type");
-            const bound = resultView(jf, child(t, e, "name"), m, rt);
-            return { k: "value", t: bound ?? (rt >= 0 ? typeOfNode(m.owner.file, rt) : null) };
-        }
-        default:
-            return UNSURE;
-    }
+        const rt = child(m.owner.file.t, m.node, "type");
+        const bound = resultView(jf, child(t, e, "name"), m, rt);
+        return { k: "value", t: bound ?? (rt >= 0 ? typeOfNode(m.owner.file, rt) : null) };
+    },
 });
 
+export const exprVal: (jf: JFile, e: number) => Val = perKey(UNSURE, (jf, e) => EXPR_VALS(jf.t.type[e])?.(jf, e) ?? UNSURE);
+
 /**
- * `<T> T m(…, T x, …)`: the one parameter whose type is the method's own
- * type variable that it returns, where no other parameter names that
- * variable; -1 otherwise. A call that stands alone, as a receiver or a
- * `var`'s value, infers the variable from that argument alone.
+ * `<T> T m(…, T x, …)`: the one parameter typed by the type variable the method returns, where no other parameter
+ * names it; -1 otherwise. A call that stands alone, as a receiver or a `var`'s value, infers T from that argument alone.
  */
 const identityArg = (m: JMethod): number => {
-    if ("fqn" in m.owner || m.node < 0 || m.varargs) return -1;
+    if (m.owner.k === "lib" || m.node < 0 || m.varargs) return -1;
     const t = m.owner.file.t;
     const rt = child(t, m.node, "type");
     if (rt < 0 || t.type[rt] !== "type_identifier") return -1;
     const name = textOf(t, rt);
     if (!namedChildren(t, child(t, m.node, "type_parameters")).some((tp) => namedChildren(t, tp).some((c) => t.type[c] === "type_identifier" && textOf(t, c) === name))) return -1;
     const names = (n: number): boolean => n >= 0 && ((t.type[n] === "type_identifier" && textOf(t, n) === name) || namedChildren(t, n).some(names));
-    let at = -1;
-    for (const [i, p] of namedChildren(t, child(t, m.node, "parameters")).filter((c) => t.type[c] === "formal_parameter").entries()) {
+    const params = namedChildren(t, child(t, m.node, "parameters")).filter((c) => t.type[c] === "formal_parameter");
+    const isT = (p: number): boolean => {
         const ty = child(t, p, "type");
-        if (t.type[ty] === "type_identifier" && textOf(t, ty) === name && child(t, p, "dimensions") < 0) {
-            if (at >= 0) return -1;
-            at = i;
-        } else if (names(ty)) return -1;
-    }
-    return at;
+        return t.type[ty] === "type_identifier" && textOf(t, ty) === name && child(t, p, "dimensions") < 0;
+    };
+    const typed = params.flatMap((p, i) => (isT(p) ? [i] : []));
+    return typed.length === 1 && !params.some((p) => !isT(p) && names(child(t, p, "type"))) ? typed[0] : -1;
 };
 
-/** `super` in a class: its superclass, as a value. */
 export const superVal = (jf: JFile, n: number): Val => {
     const c = classAround(jf, n);
     const s = c ? superclassOf(c) : null;
-    return s && !("fqn" in s) ? { k: "value", t: s } : UNSURE;
+    return s && s.k !== "lib" ? { k: "value", t: s } : UNSURE;
 };
 
-/** `q.name`, given what q is: a field (its type), a member type, a package's type or subpackage; `self`, the class whose own instance q is (`this`, `super`, `Outer.this`). */
+/** `q.name`; `self`: the class whose own instance q is (`this`, `super`, `Outer.this`). */
 const memberVal = (jf: JFile, q: Val, name: string, self: JType | null): Val => {
-    if (q.k === "package") {
-        const res = fqnType(jf, [...q.name.split("."), name]);
-        return res.k === "none" && !/^[A-Z]/.test(name) ? { k: "package", name: `${q.name}.${name}` } : res.k === "type" ? { k: "type", res } : UNSURE;
-    }
+    if (q.k === "package") return packageMember(jf, q.name, name);
     const T = typeOf(q);
     if (!T) return UNSURE;
     const fd = fieldOf(T, name);
@@ -318,7 +343,12 @@ const memberVal = (jf: JFile, q: Val, name: string, self: JType | null): Val => 
     return m.found !== undefined ? { k: "type", res: m.found } : UNSURE;
 };
 
-/** The class whose own instance a qualifier is: `this` and `super` the class around, `Outer.this` Outer; null for any other expression. */
+const packageMember = (jf: JFile, pkg: string, name: string): Val => {
+    const res = fqnType(jf, [...pkg.split("."), name]);
+    if (res.k === "type") return { k: "type", res };
+    return res.k === "none" && !/^[A-Z]/.test(name) ? { k: "package", name: `${pkg}.${name}` } : UNSURE;
+};
+
 export const selfOf = (jf: JFile, q: number): JType | null => {
     const t = jf.t;
     if (t.type[q] === "this" || t.type[q] === "super") return classAround(jf, q);
@@ -326,3 +356,37 @@ export const selfOf = (jf: JFile, q: number): JType | null => {
     const v = exprVal(jf, q);
     return v.k === "value" ? v.t : null;
 };
+
+export const argsOf = (jf: JFile, call: number): Args => () => namedChildren(jf.t, child(jf.t, call, "arguments")).map((a) => exprType(jf, a));
+
+export const receiverOf = (q: Val, self: JType | null, T: JType): Recv => {
+    if (self) return { kind: "self", view: self };
+    return q.k === "type" ? { kind: "type" } : { kind: "expr", type: T };
+};
+
+/** `X.super.m()` searches interface X itself, or the superclass of an outer class X. */
+const superTarget = (q: Val): JType | Lib | null => {
+    if (q.k !== "type" || q.res.k !== "type") return null;
+    const X = q.res.t;
+    return isIface(X) ? X : superclassOf(X);
+};
+
+export const callOf: (jf: JFile, nameNode: number) => JMethod | null = perKey(null, (jf, nameNode) => {
+    const t = jf.t;
+    const call = t.parent[nameNode];
+    const name = textOf(t, nameNode);
+    const k = argCount(t, call);
+    const args = argsOf(jf, call);
+    const obj = child(t, call, "object");
+    const sup = namedChildren(t, call).find((c) => t.type[c] === "super" && t.field[c] !== "object");
+    if (sup !== undefined) {
+        const target = superTarget(exprVal(jf, obj));
+        return target ? pick(jf, nameNode, target, methodsOf(target, name), k, { kind: "self", view: null }, args) : null;
+    }
+    if (obj < 0) return unqualified(jf, nameNode, name, k, args);
+    const q = t.type[obj] === "super" ? superVal(jf, obj) : exprVal(jf, obj);
+    const T = typeOf(q);
+    if (!T) return null;
+    const self = selfOf(jf, obj);
+    return pick(jf, nameNode, T, methodsOf(T, name), k, receiverOf(q, self, T), args);
+});

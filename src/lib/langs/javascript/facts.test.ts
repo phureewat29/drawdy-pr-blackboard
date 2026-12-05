@@ -1,13 +1,19 @@
-import { beforeAll, describe, expect, it } from "@jest/globals";
-import { testSyntax } from "../../../test/parser.ts";
-import { parseFacts, type FileFacts } from "./facts.ts";
-import type { Syntax } from "../../syntax.ts";
+import { describe, expect, it } from "@jest/globals";
+import { suiteSyntax } from "../../../test/suite-syntax.ts";
+import { invariant } from "../../../vendor/es-toolkit.ts";
+import { parseInputOf } from "../../pipeline/linking.ts";
+import { factsOf } from "./facts.ts";
+import type { FileFacts } from "./facts/file-facts.ts";
 
-let syntax: Syntax;
-beforeAll(async () => {
-    syntax = await testSyntax();
-});
-const facts = (path: string, lines: string[]): FileFacts => parseFacts(syntax, path, lines.join("\n"))!;
+const syntax = suiteSyntax();
+const facts = (path: string, lines: string[]): FileFacts => {
+    const text = lines.join("\n");
+    const input = parseInputOf(path, text);
+    const t = input && syntax().parse(path, text, input);
+    const f = t && factsOf(path, t);
+    invariant(f, `${path} wasn't read`);
+    return f;
+};
 
 describe("units", () => {
     it("are the declarations a card can stand for, with their lines, comments above included, and ids by name line", () => {
@@ -59,6 +65,12 @@ describe("units", () => {
             "module.exports.isAudit = function () {}",
         ]);
         expect(f.units.map((u) => `${u.kind} ${u.qname}`)).toEqual(["function Emitter", "method Emitter.prototype.on", "value proto", "method proto.emit", "function module.exports.isAudit"]);
+    });
+
+    // Two units on one line take their names, then a count: each card keeps an id of its own.
+    it("have ids of their own, two of one name on one line too", () => {
+        const f = facts("src/a.ts", ["class A { f() {} } class B { f() {} }"]);
+        expect(f.units.map((u) => `${u.qname} ${u.id}`)).toEqual(["A src/a.ts:1", "A.f src/a.ts:1:f", "B src/a.ts:1:B", "B.f src/a.ts:1:f:2"]);
     });
 });
 

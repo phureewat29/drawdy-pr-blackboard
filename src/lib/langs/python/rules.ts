@@ -1,108 +1,65 @@
-/**
- * Python's rule table: tree-sitter-python 0.25.0's nodes, its own
- * `tags.scm` for the units, and Python's scoping: functions, lambdas and
- * comprehensions open scopes, a class body's names are seen only by the code
- * right in it and below their definitions (a deferred annotation of its own
- * sees them all), `global` and `nonlocal` redirect a name, and PEP 695's type
- * parameters are the annotations' own. An attribute written to is no use of
- * it. `@overload` signatures and a property's setter and deleter join one
- * card. An absolute import that may run after its file changes `sys.path`
- * (below the first change, or in a function) names nothing.
- */
-
-import type { Emit, GImport, LangRules, Role } from "../../anyfacts.ts";
-import { labelOf } from "../../symbols.ts";
-import { child, namedChildren, perTree, textOf, type Flat } from "../../syntax.ts";
+import type { Emit, Role, RulesImport, RuleTable } from "../../engine/rule-table.ts";
+import { ancestorOfType, child, closest, namedChildren, nodesWhere, textOf, type Flat } from "../../engine/syntax.ts";
+import { perTree } from "../../core/memo.ts";
+import { cardNameOf } from "../../engine/naming.ts";
+import { importList } from "./imports.ts";
 import { PYTHON } from "./index.ts";
-import { annotationName, classOfMethod, decorators, inClassBody, isOverload, PATTERNS, targets } from "./nodes.ts";
+import { annotationName, classOfMethod, decorators, identifiersIn, inClassBody, isOverload, PATTERNS, targets } from "./nodes.ts";
 import { firstPathChange } from "./sys-path.ts";
+import { lookup } from "../../core/maps.ts";
 
 const COMPREHENSIONS = new Set(["list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"]);
 
-/**
- * Where the code of a class body first sees a name a statement in it binds:
- * the body runs in order, so above the statement (and in its bases) the name
- * is the one outside. Undefined for a statement anywhere else.
- */
+/** A class body runs in order: above the statement that binds a name, the name is the one outside. */
 const seenInClassFrom = (t: Flat, n: number): number | undefined => {
-    let stmt = n;
-    if (t.parent[stmt] >= 0 && (t.type[t.parent[stmt]] === "decorated_definition" || t.type[t.parent[stmt]] === "expression_statement")) stmt = t.parent[stmt];
+    const p = t.parent[n];
+    const stmt = p >= 0 && (t.type[p] === "decorated_definition" || t.type[p] === "expression_statement") ? p : n;
     return inClassBody(t, stmt) ? t.end[stmt] : undefined;
 };
 
-/** Decorators that make a method a property. */
 const PROPERTIES: ReadonlySet<string> = new Set(["property", "cached_property", "functools.cached_property"]);
 
-/** A parameter's name token and its annotation. */
-const paramOf = (t: Flat, p: number): { name: number; type: number } | null => {
-    const ty = t.type[p];
-    if (ty === "identifier") return { name: p, type: -1 };
-    if (ty === "default_parameter" || ty === "typed_default_parameter") return { name: child(t, p, "name"), type: child(t, p, "type") };
-    if (ty === "typed_parameter") {
+type Param = { name: number; type: number };
+
+const withDefault = (t: Flat, p: number): Param => ({ name: child(t, p, "name"), type: child(t, p, "type") });
+
+const splat = (t: Flat, p: number): Param | null => {
+    const id = namedChildren(t, p)[0];
+    return id !== undefined ? { name: id, type: -1 } : null;
+};
+
+const PARAMS = lookup<(t: Flat, p: number) => Param | null>({
+    identifier: (_, p) => ({ name: p, type: -1 }),
+    default_parameter: withDefault,
+    typed_default_parameter: withDefault,
+    typed_parameter: (t, p) => {
         const id = namedChildren(t, p).find((c) => t.type[c] === "identifier" || t.type[c] === "list_splat_pattern" || t.type[c] === "dictionary_splat_pattern");
         if (id === undefined) return null;
-        const name = t.type[id] === "identifier" ? id : (namedChildren(t, id)[0] ?? -1);
-        return name >= 0 ? { name, type: t.type[id] === "identifier" ? child(t, p, "type") : -1 } : null;
-    }
-    if (ty === "list_splat_pattern" || ty === "dictionary_splat_pattern") {
-        const id = namedChildren(t, p)[0];
-        return id !== undefined ? { name: id, type: -1 } : null;
-    }
-    return null;
-};
+        if (t.type[id] === "identifier") return { name: id, type: child(t, p, "type") };
+        const name = namedChildren(t, id)[0] ?? -1;
+        return name >= 0 ? { name, type: -1 } : null;
+    },
+    list_splat_pattern: splat,
+    dictionary_splat_pattern: splat,
+});
 
-const importsOf = (t: Flat): GImport[] => {
-    const out: GImport[] = [];
-    const ids = (n: number) => namedChildren(t, n).filter((c) => t.type[c] === "identifier");
-    const flat = (n: number) => textOf(t, n).replace(/\s+/g, "");
-    for (let n = 0; n < t.count; n++) {
-        const ty = t.type[n];
-        if (ty === "import_statement") {
-            for (const c of namedChildren(t, n)) {
-                if (t.type[c] === "dotted_name") {
-                    // `import a.b.c` binds `a`, the package.
-                    const first = ids(c)[0];
-                    if (first !== undefined) out.push({ local: textOf(t, first), spec: textOf(t, first), level: 0, name: null, node: -1, bind: first, stmt: n });
-                } else if (t.type[c] === "aliased_import") {
-                    const alias = child(t, c, "alias");
-                    out.push({ local: textOf(t, alias), spec: flat(child(t, c, "name")), level: 0, name: null, node: -1, bind: alias, stmt: n });
-                }
-            }
-        } else if (ty === "import_from_statement") {
-            const mod = child(t, n, "module_name");
-            let spec = "";
-            let level = 0;
-            if (mod >= 0 && t.type[mod] === "relative_import") {
-                const prefix = namedChildren(t, mod).find((c) => t.type[c] === "import_prefix");
-                level = prefix !== undefined ? textOf(t, prefix).length : 0;
-                const d = namedChildren(t, mod).find((c) => t.type[c] === "dotted_name");
-                spec = d !== undefined ? flat(d) : "";
-            } else if (mod >= 0) spec = flat(mod);
-            for (const c of namedChildren(t, n)) {
-                if (c === mod) continue;
-                if (t.type[c] === "wildcard_import") out.push({ local: "", spec, level, name: "*", node: c, bind: -1, stmt: n });
-                else if (t.type[c] === "dotted_name") {
-                    const last = ids(c).pop();
-                    if (last !== undefined) out.push({ local: textOf(t, last), spec, level, name: flat(c), node: last, bind: last, stmt: n });
-                } else if (t.type[c] === "aliased_import") {
-                    const last = ids(child(t, c, "name")).pop();
-                    const alias = child(t, c, "alias");
-                    if (last !== undefined) out.push({ local: textOf(t, alias), spec, level, name: flat(child(t, c, "name")), node: last, bind: alias, stmt: n });
-                }
-            }
-        }
-    }
-    // Where the file changes `sys.path`: an absolute import runs before that only at module level above the first change (a function can't run before it's defined).
+const paramsOf = (t: Flat, list: number): (Param & { p: number })[] =>
+    namedChildren(t, list).flatMap((p) => {
+        const x = PARAMS(t.type[p])?.(t, p);
+        return x && x.name >= 0 ? [{ p, ...x }] : [];
+    });
+
+const importsOf = (t: Flat): RulesImport[] => {
+    const found = importList(t);
+    // An absolute import runs before the first `sys.path` change only at module level above it: a function can't run before it's defined.
     const first = firstPathChange(t);
-    if (first >= 0) for (const i of out) if (i.level === 0 && (t.start[i.stmt] > first || inFunction(t, i.stmt))) i.unproven = true;
-    return out;
+    const runsAfter = (i: RulesImport) => first >= 0 && i.level === 0 && (t.start[i.stmt] > first || inFunction(t, i.stmt));
+    return found.map((i) => (runsAfter(i) ? { ...i, unproven: true } : i));
 };
 
-/** Whether a node is inside a function or a lambda, whose code runs when called. */
-const inFunction = (t: Flat, n: number): boolean => {
-    for (let x = t.parent[n]; x >= 0; x = t.parent[x]) if (t.type[x] === "function_definition" || t.type[x] === "lambda") return true;
-    return false;
-};
+const CALLABLES: ReadonlySet<string> = new Set(["function_definition", "lambda"]);
+
+const inFunction = (t: Flat, n: number): boolean => ancestorOfType(t, n, CALLABLES) >= 0;
 
 const imports = perTree(importsOf);
 
@@ -112,21 +69,14 @@ const binds = (t: Flat, n: number, emit: Emit) => {
             emit(child(t, n, "name"), "def", { unitNode: n, from: seenInClassFrom(t, n) });
             const cls = classOfMethod(t, n);
             const decos = decorators(t, n);
-            let first = true;
-            for (const p of namedChildren(t, child(t, n, "parameters"))) {
-                const x = paramOf(t, p);
-                if (!x || x.name < 0) continue;
-                if (first && cls >= 0 && !decos.includes("staticmethod") && t.type[p] === "identifier") emit(x.name, decos.includes("classmethod") ? "selfclass" : "self");
-                else emit(x.name, "param", { typeNode: x.type });
-                first = false;
-            }
+            paramsOf(t, child(t, n, "parameters")).forEach(({ p, name, type }, i) => {
+                if (i === 0 && cls >= 0 && !decos.includes("staticmethod") && t.type[p] === "identifier") emit(name, decos.includes("classmethod") ? "selfclass" : "self");
+                else emit(name, "param", { typeNode: type });
+            });
             return;
         }
         case "lambda":
-            for (const p of namedChildren(t, child(t, n, "parameters"))) {
-                const x = paramOf(t, p);
-                if (x && x.name >= 0) emit(x.name, "param");
-            }
+            paramsOf(t, child(t, n, "parameters")).forEach(({ name }) => emit(name, "param"));
             return;
         case "class_definition":
             emit(child(t, n, "name"), "type", { unitNode: n, from: seenInClassFrom(t, n) });
@@ -141,19 +91,17 @@ const binds = (t: Flat, n: number, emit: Emit) => {
             // A module-level `X = ...` is a unit (`tags.scm`'s definition.constant): its binding names it.
             const atModule = t.parent[n] >= 0 && t.type[t.parent[n]] === "expression_statement" && t.parent[t.parent[n]] === 0;
             const from = seenInClassFrom(t, n);
-            for (const id of ids) emit(id, "local", single ? { init: child(t, n, "right"), typeNode: child(t, n, "type"), ...(atModule ? { unitNode: n } : {}), from } : { from });
+            ids.forEach((id) => emit(id, "local", single ? { init: child(t, n, "right"), typeNode: child(t, n, "type"), ...(atModule ? { unitNode: n } : {}), from } : { from }));
             return;
         }
         case "augmented_assignment":
-            for (const id of targets(t, child(t, n, "left"))) emit(id, "local");
-            return;
         case "for_statement":
         case "for_in_clause":
-            for (const id of targets(t, child(t, n, "left"))) emit(id, "local");
+            targets(t, child(t, n, "left")).forEach((id) => emit(id, "local"));
             return;
         case "as_pattern": {
             const alias = child(t, n, "alias");
-            for (const id of targets(t, alias >= 0 && t.type[alias] === "as_pattern_target" ? alias : -1)) emit(id, "local");
+            targets(t, alias >= 0 && t.type[alias] === "as_pattern_target" ? alias : -1).forEach((id) => emit(id, "local"));
             if (alias >= 0 && t.type[alias] === "identifier") emit(alias, "local");
             return;
         }
@@ -161,34 +109,30 @@ const binds = (t: Flat, n: number, emit: Emit) => {
             emit(child(t, n, "name"), "local", { to: "function" });
             return;
         case "global_statement":
-            for (const id of namedChildren(t, n)) if (t.type[id] === "identifier") emit(id, "global");
+            identifiersIn(t, n).forEach((id) => emit(id, "global"));
             return;
         case "nonlocal_statement":
-            for (const id of namedChildren(t, n)) if (t.type[id] === "identifier") emit(id, "nonlocal");
+            identifiersIn(t, n).forEach((id) => emit(id, "nonlocal"));
             return;
         case "case_pattern":
             // `case x:` captures; `case Color.RED:` and `case Point(x=0):` bind nothing they name.
-            for (const c of namedChildren(t, n)) {
-                if (t.type[c] !== "dotted_name") continue;
-                const ids = namedChildren(t, c);
-                if (ids.length === 1 && t.type[ids[0]] === "identifier") emit(ids[0], "local");
-            }
+            namedChildren(t, n)
+                .filter((c) => t.type[c] === "dotted_name")
+                .flatMap((c) => {
+                    const ids = namedChildren(t, c);
+                    return ids.length === 1 && t.type[ids[0]] === "identifier" ? ids : [];
+                })
+                .forEach((id) => emit(id, "local"));
             return;
         // `def f[T, *Ts, **P]`, `class Box[T: int]`: PEP 695's type parameters, not `list[T]`'s arguments.
         case "type_parameter":
-            if (t.field[n] === "type_parameters") for (const c of namedChildren(t, n)) for (const id of typeParameterNames(t, c)) emit(id, "param");
-            return;
-        case "import_statement":
-        case "import_from_statement":
-            for (const i of imports(t)) if (i.stmt === n && i.bind >= 0) emit(i.bind, "import", { import: i });
+            if (t.field[n] === "type_parameters") namedChildren(t, n).flatMap((c) => typeParameterNames(t, c)).forEach((id) => emit(id, "param"));
             return;
     }
 };
 
-/** The name a `type X = ...` statement declares. */
 const aliasName = (t: Flat, n: number): number => namedChildren(t, child(t, n, "left"))[0] ?? -1;
 
-/** The name a declared type parameter binds: `T`, `T: int`, `*Ts`, `**P`. */
 const typeParameterNames = (t: Flat, n: number): number[] => {
     if (n < 0) return [];
     if (t.type[n] === "identifier") return [n];
@@ -196,15 +140,16 @@ const typeParameterNames = (t: Flat, n: number): number[] => {
     return [];
 };
 
-/** Whether a node is written to: an assignment's target, through tuples and lists, or what `del` deletes. */
 const written = (t: Flat, n: number): boolean => {
-    let x = n;
-    while (t.parent[x] >= 0 && PATTERNS.has(t.type[t.parent[x]])) x = t.parent[x];
+    const x = closest(t, n, (y) => !(t.parent[y] >= 0 && PATTERNS.has(t.type[t.parent[y]])));
     const p = t.parent[x];
     if (p < 0) return false;
     if ((t.type[p] === "assignment" || t.type[p] === "augmented_assignment" || t.type[p] === "for_statement") && t.field[x] === "left") return true;
     return t.type[p] === "delete_statement";
 };
+
+/** An import's names make sites of their own. */
+const NO_USE = new Set(["dotted_name", "relative_import", "aliased_import", "import_prefix", "global_statement", "nonlocal_statement"]);
 
 const role = (t: Flat, n: number): Role => {
     if (t.type[n] === "string_content") return annotationName(t, n) ? { kind: "bare", expr: n } : { kind: "skip" };
@@ -214,9 +159,7 @@ const role = (t: Flat, n: number): Role => {
     const f = t.field[n];
     // `a.run = f` and `del a.run` write the attribute: no use of what it held.
     if (pt === "attribute" && f === "attribute") return written(t, p) ? { kind: "skip" } : { kind: "member", receiver: child(t, p, "object"), expr: p };
-    if (pt === "keyword_argument" && f === "name") return { kind: "skip" };
-    if (pt === "dotted_name" || pt === "relative_import" || pt === "aliased_import" || pt === "import_prefix") return { kind: "skip" };
-    if (pt === "global_statement" || pt === "nonlocal_statement") return { kind: "skip" };
+    if ((pt === "keyword_argument" && f === "name") || NO_USE.has(pt)) return { kind: "skip" };
     if ((pt === "function_definition" || pt === "class_definition") && f === "name") return { kind: "decl" };
     return { kind: "bare", expr: n };
 };
@@ -226,35 +169,29 @@ const isCallee = (t: Flat, e: number) => {
     return p >= 0 && t.type[p] === "call" && t.field[e] === "function";
 };
 
+const TYPE_BOUNDS: ReadonlySet<string> = new Set(["type", "block", "call"]);
+
+/** Picked by hand: a name nested deeper than this under its annotation's `type` reads as code. */
+const TYPE_DEPTH = 8;
+
 const isType = (t: Flat, n: number) => {
-    for (let x = t.parent[n], k = 0; x >= 0 && k < 8; x = t.parent[x], k++) {
-        if (t.type[x] === "type") return true;
-        if (t.type[x] === "block" || t.type[x] === "call") return false;
-    }
-    return false;
+    const x = closest(t, t.parent[n], (y) => TYPE_BOUNDS.has(t.type[y]), TYPE_DEPTH);
+    return x >= 0 && t.type[x] === "type";
 };
 
-/** The units `tags.scm` defines: classes, functions (methods inside classes), and module-level constants. */
-const unit: LangRules["unit"] = (t, capture, node) => {
+const unit: RuleTable["unit"] = (t, capture, node) => {
     const outerOf = (n: number) => (t.parent[n] >= 0 && t.type[t.parent[n]] === "decorated_definition" ? t.parent[n] : n);
     if (capture === "definition.class" && t.type[node] === "class_definition") return { kind: "class", nameNode: child(t, node, "name"), outer: outerOf(node) };
     if (capture === "definition.function" && t.type[node] === "function_definition") return { kind: "function", nameNode: child(t, node, "name"), outer: outerOf(node) };
-    if (capture === "definition.constant" && t.type[node] === "assignment") {
-        const left = child(t, node, "left");
-        if (left < 0 || t.type[left] !== "identifier") return null;
-        return { kind: "value", nameNode: left, outer: t.parent[node] };
-    }
-    return null;
+    if (capture !== "definition.constant" || t.type[node] !== "assignment") return null;
+    const left = child(t, node, "left");
+    return left >= 0 && t.type[left] === "identifier" ? { kind: "value", nameNode: left, outer: t.parent[node] } : null;
 };
 
-export const PYTHON_RULES: LangRules = {
+export const PYTHON_RULES: RuleTable = {
     unit,
     // `type X = ...` (PEP 695) declares a type, though `tags.scm` predates it.
-    extraUnits: (t) => {
-        const out: { kind: "type"; nameNode: number; outer: number; node: number }[] = [];
-        for (let n = 0; n < t.count; n++) if (t.type[n] === "type_alias_statement" && aliasName(t, n) >= 0) out.push({ kind: "type", nameNode: aliasName(t, n), outer: n, node: n });
-        return out;
-    },
+    extraUnits: (t) => nodesWhere(t, (n) => t.type[n] === "type_alias_statement" && aliasName(t, n) >= 0).map((n) => ({ kind: "type", nameNode: aliasName(t, n), outer: n, node: n })),
     // An `@overload` signature joins the definitions after it; a property's setter and deleter join its getter.
     continues: (t, previous, node) => {
         if (t.type[previous] !== "function_definition" || t.type[node] !== "function_definition") return false;
@@ -262,9 +199,9 @@ export const PYTHON_RULES: LangRules = {
         return isOverload(t, previous) || decorators(t, node).some((d) => d === `${name}.setter` || d === `${name}.deleter`);
     },
     // A property reads as a value, so its card drops the `()`: `Dependant.is_gen_callable`.
-    label: (t, u, parent) => {
-        const label = labelOf({ name: u.name, kind: u.kind, ...(parent ? { parent: parent.name } : {}) }, PYTHON.id);
-        return u.kind === "method" && decorators(t, u.node).some((d) => PROPERTIES.has(d)) ? label.replace(/\(\)$/, "") : label;
+    cardName: (t, u, parent) => {
+        const name = cardNameOf({ name: u.name, kind: u.kind, ...(parent ? { parent: parent.name } : {}) }, PYTHON.naming);
+        return u.kind === "method" && decorators(t, u.node).some((d) => PROPERTIES.has(d)) ? name.replace(/\(\)$/, "") : name;
     },
     scope: (t, n) => {
         const ty = t.type[n];

@@ -1,18 +1,21 @@
 import { describe, expect, it } from "@jest/globals";
 import { testParse } from "../../../test/parser.ts";
-import type { PrFile, PrInfo } from "../../github.ts";
-import { linkAll } from "../../linking.ts";
-import { readSources } from "../../sources.ts";
+import { valueOf } from "../../../test/result.ts";
+import type { PrFile } from "../../github/github.ts";
+import { resolveAll } from "../../pipeline/linking.ts";
+import type { PrRef } from "../../github/pr-ref.ts";
+import { readSources } from "../../pipeline/sources.ts";
+import { JS_LINKER } from "./linker.ts";
 
-const pr = { ref: { owner: "o", repo: "r", number: 1 } } as PrInfo;
+const pr: PrRef = { owner: "o", name: "r", number: 1 };
 const changedFile = (path: string): PrFile => ({ path, status: "modified", additions: 1, deletions: 0, patch: "@@ -1,1 +1,1 @@\n+x" });
 
 /** What a PR changing `changed` reads, in order, and the lines from `from`, as `line → unit ids`. */
 const board = async (repo: Record<string, string>, changed: string[], from: string) => {
     const asked: string[] = [];
     const files = changed.map(changedFile);
-    const sources = await readSources(files, async (path) => (asked.push(path), repo[path] ?? null), testParse);
-    const lines = linkAll(pr, new Set(changed), sources)
+    const sources = await valueOf(readSources(files, async (path) => (asked.push(path), repo[path] ?? null), testParse));
+    const lines = resolveAll(pr, new Set(changed), sources)
         .filter((r) => r.path === from)
         .map((r) => `${r.line} → ${r.units.map((u) => u.id).join(" ")}`);
     return { asked, lines };
@@ -72,5 +75,19 @@ describe("an import the board reads but doesn't follow", () => {
         // util.mts and Button.tsx, never asked for, come before the PR's util.ts and Button.ts.
         const { lines } = await board(repo, ["src/app.ts", "src/util.ts", "src/Button.ts"], "src/index.ts");
         expect(lines).toEqual([]);
+    });
+});
+
+describe("the configs a PR reads", () => {
+    it("keeps a failed config read for the step that waits on it, never a rejection left unhandled", async () => {
+        const unhandled: unknown[] = [];
+        const note = (reason: unknown) => unhandled.push(reason);
+        process.on("unhandledRejection", note);
+        const session = JS_LINKER.session(() => Promise.reject(new Error("offline")));
+        session.start?.(["src/app.ts"]);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        process.off("unhandledRejection", note);
+        expect(unhandled).toEqual([]);
+        await expect(session.more?.()).rejects.toThrow("offline");
     });
 });

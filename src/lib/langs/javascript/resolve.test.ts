@@ -1,22 +1,41 @@
-import { beforeAll, describe, expect, it } from "@jest/globals";
-import { testSyntax } from "../../../test/parser.ts";
-import { parseFacts } from "./facts.ts";
-import { builtinRule, resolveAll, type LinkerConfig } from "./resolve.ts";
-import type { Syntax } from "../../syntax.ts";
+import { describe, expect, it } from "@jest/globals";
+import { suiteSyntax } from "../../../test/suite-syntax.ts";
+import { boardLinks } from "../../../test/rules.ts";
+import { invariant } from "../../../vendor/es-toolkit.ts";
+import { parseInputOf } from "../../pipeline/linking.ts";
+import { factsOf } from "./facts.ts";
+import { bindingOf, VALUE } from "./facts/bindings.ts";
+import type { FileFacts } from "./facts/file-facts.ts";
+import { resolveAll } from "./resolve.ts";
+import { builtinRule } from "./resolve/builtins.ts";
+import { createEvaluator } from "./resolve/evaluator.ts";
+import type { LinkerConfig } from "./resolve/context.ts";
 
-let syntax: Syntax;
-beforeAll(async () => {
-    syntax = await testSyntax();
-});
+const syntax = suiteSyntax();
+
+const readFacts = (path: string, text: string): FileFacts => {
+    const input = parseInputOf(path, text);
+    const t = input && syntax().parse(path, text, input);
+    const f = t && factsOf(path, t);
+    invariant(f, `${path} wasn't read`);
+    return f;
+};
 
 const NO_BUILTINS: LinkerConfig = { paths: () => [], builtin: () => null };
 
+/** What each reference in `from` draws on a board, as `line ref card`, the files given (path to lines) all read and all changed; `cards`: only the lines whose card it matches. */
+const drawn = async (files: Record<string, string[]>, from: string, cards = /./): Promise<string[]> => {
+    const all = await boardLinks(Object.fromEntries(Object.entries(files).map(([path, lines]) => [path, lines.join("\n")])));
+    return all.flatMap((l) => (l.startsWith(`${from}:`) ? [l.slice(from.length + 1)] : [])).filter((l) => cards.test(l.split(" ").slice(2).join(" ")));
+};
+
 /**
- * What each reference in `from` names, as `line name → unit ids`, with the
- * files given (path to lines) all read and all changed.
+ * What each reference in `from` names, as `line name → unit ids`, the files given all read and all changed. For a test
+ * whose cards would be alike (two classes' `run()`, a getter and its setter) or that needs its own linker config: a
+ * board's card names alone wouldn't tell which declaration a site names.
  */
 const refs = (files: Record<string, string[]>, from: string, config = NO_BUILTINS): string[] => {
-    const facts = Object.entries(files).map(([path, lines]) => parseFacts(syntax, path, lines.join("\n"))!);
+    const facts = Object.entries(files).map(([path, lines]) => readFacts(path, lines.join("\n")));
     const names = new Map(facts.flatMap((f) => f.sites.map((s) => [`${f.path}:${s.start}`, s.name] as const)));
     return resolveAll(facts, new Set(Object.keys(files)), config)
         .filter((r) => r.path === from)
@@ -24,17 +43,15 @@ const refs = (files: Record<string, string[]>, from: string, config = NO_BUILTIN
 };
 
 describe("resolving a name", () => {
-    it("follows scopes: a name declared nearer wins, and a parameter shadows a function", () => {
-        expect(
-            refs({ "a.ts": ["function run() {}", "function call(run: () => void) {", "  run()", "}", "function go() {", "  run()", "}"] }, "a.ts")
-        ).toEqual(["6 run → a.ts:1"]);
+    it("follows scopes: a name declared nearer wins, and a parameter shadows a function", async () => {
+        expect(await drawn({ "a.ts": ["function run() {}", "function call(run: () => void) {", "  run()", "}", "function go() {", "  run()", "}"] }, "a.ts")).toEqual(["6 call run()"]);
     });
 
-    it("never takes a name in a string, a template, a comment or an object key for a reference", () => {
-        expect(refs({ "a.ts": ["function run() {}", '// run()', 'const s = "run()"', "const t = `run()`", "const o = { run: 1 }", "o.run"] }, "a.ts")).toEqual(["6 o → a.ts:5"]);
+    it("never takes a name in a string, a template, a comment or an object key for a reference", async () => {
+        expect(await drawn({ "a.ts": ["function run() {}", '// run()', 'const s = "run()"', "const t = `run()`", "const o = { run: 1 }", "o.run"] }, "a.ts")).toEqual(["6 value o"]);
     });
 
-    it("reaches another file only through an import: named, default, namespace, re-exported and required", () => {
+    it("reaches another file only through an import: named, default, namespace, re-exported and required", async () => {
         const files = {
             "lib/a.ts": ["export function named() {}", "export default function main() {}"],
             "lib/index.ts": ['export { named as renamed } from "./a"', 'export * from "./a"'],
@@ -48,21 +65,26 @@ describe("resolving a name", () => {
                 "function named2() {}",
             ],
         };
-        expect(refs(files, "app.ts")).toEqual([
-            "1 main → lib/a.ts:2",
-            "1 named → lib/a.ts:1",
-            "3 renamed → lib/a.ts:1",
-            "4 helper → lib/c.js:1",
-            "5 main → lib/a.ts:2",
-            "5 named → lib/a.ts:1",
-            "5 named → lib/a.ts:1",
-            "5 renamed → lib/a.ts:1",
+        expect(await drawn(files, "app.ts")).toEqual([
+            "1 import main()",
+            "1 import named()",
+            "3 import named()",
+            "4 import helper()",
+            "5 call main()",
+            "5 call named()",
+            "5 call named()",
+            "5 call named()",
         ]);
         // A file the PR didn't read names nothing.
-        expect(refs({ "app.ts": ['import { named } from "./lib/a"', "named()"] }, "app.ts")).toEqual([]);
+        expect(await drawn({ "app.ts": ['import { named } from "./lib/a"', "named()"] }, "app.ts")).toEqual([]);
     });
 
-    it("resolves members of a known receiver: this, super, new C(), a typed local and a prototype", () => {
+    it("never takes an import that climbs above the repository's root for a file in it", async () => {
+        const files = { "lib/a.ts": ["export function named() {}"], "src/app.ts": ['import { named } from "../../lib/a"', "named()"] };
+        expect(await drawn(files, "src/app.ts")).toEqual([]);
+    });
+
+    it("resolves members of a known receiver: this, super, new C(), a typed local and a prototype", async () => {
         const files = {
             "a.ts": [
                 "class Base {",
@@ -82,11 +104,11 @@ describe("resolving a name", () => {
             ],
             "e.js": ["function Emitter() {}", "Emitter.prototype.on = function on() {}", "Emitter.prototype.once = function once() {", "  this.on()", "}"],
         };
-        expect(refs(files, "a.ts")).toEqual(["4 Base → a.ts:1", "6 stop → a.ts:9", "7 start → a.ts:2", "11 Job → a.ts:4", "12 run → a.ts:5", "13 Job → a.ts:4", "13 stop → a.ts:9"]);
-        expect(refs(files, "e.js").filter((r) => r.startsWith("4 "))).toEqual(["4 on → e.js:2"]);
+        expect(await drawn(files, "a.ts")).toEqual(["4 extends class Base", "6 call stop()", "7 call start()", "11 type class Job", "12 call run()", "13 call class Job", "13 call stop()"]);
+        expect((await drawn(files, "e.js")).filter((r) => r.startsWith("4 "))).toEqual(["4 call on()"]);
     });
 
-    it("makes no link through an untyped parameter, nor to a member set only under an if beside one always set", () => {
+    it("makes no link through an untyped parameter, nor to a member set only under an if beside one always set", async () => {
         const files = {
             "a.js": [
                 "function Emitter(opts) {",
@@ -103,12 +125,12 @@ describe("resolving a name", () => {
                 "}",
             ],
         };
-        expect(refs(files, "a.js").filter((r) => /^(8|11) /.test(r))).toEqual(["8 emit → a.js:5"]);
+        expect((await drawn(files, "a.js")).filter((r) => /^(8|11) /.test(r))).toEqual(["8 call emitPlain()"]);
     });
 });
 
 describe("a value with a declared type", () => {
-    it("is what its type says, as TypeScript reads it: the object literal it starts as lends no members", () => {
+    it("is what its type says, as TypeScript reads it: the object literal it starts as lends no members", async () => {
         const files = {
             "a.ts": [
                 "export interface Api { load(): void }",
@@ -119,7 +141,7 @@ describe("a value with a declared type", () => {
                 "raw.load()",
             ],
         };
-        expect(refs(files, "a.ts").filter((r) => r.startsWith("5 ") || r.startsWith("6 "))).toEqual(["5 api → a.ts:3", "6 raw → a.ts:4", "6 load → a.ts:2"]);
+        expect((await drawn(files, "a.ts")).filter((r) => r.startsWith("5 ") || r.startsWith("6 "))).toEqual(["5 value api", "6 value raw", "6 call load()"]);
     });
 
     it("of a union type names a member only when every type of the union names the same one: TypeScript narrows it where the reader can't see", () => {
@@ -269,7 +291,7 @@ describe("one site, one line", () => {
         expect(named(files, "a.ts", / memories /)).toEqual(["6 memories → a.ts:2", "7 memories → a.ts:3"]);
     });
 
-    it("takes a getter's read for what the getter returns, never the getter", () => {
+    it("takes a getter's read for what the getter returns, never the getter", async () => {
         const files = {
             "a.js": [
                 "export class Node {",
@@ -279,7 +301,7 @@ describe("one site, one line", () => {
                 "}",
             ],
         };
-        expect(named(files, "a.js", / (isLeaf|loaded|leaf) /)).toEqual(["2 isLeaf → a.js:3", "2 isLeaf → a.js:3"]);
+        expect(await drawn(files, "a.js", /^(isLeaf|loaded|leaf)(\(\))?$/)).toEqual(["2 value isLeaf()", "2 value isLeaf()"]);
     });
 
     it("takes destructuring into a member and a `for` head for writes, and `delete` for no accessor", () => {
@@ -299,7 +321,7 @@ describe("one site, one line", () => {
         expect(named(files, "a.ts", / width /)).toEqual(["4 width → a.ts:3", "5 width → a.ts:3", "6 width → a.ts:3", "7 width → a.ts:3"]);
     });
 
-    it("draws nothing for a value one branch of which is unknown or a package's", () => {
+    it("draws nothing for a value one branch of which is unknown or a package's", async () => {
         const files = {
             "a.ts": [
                 "import { RemoteStore } from 'remote-store'",
@@ -315,7 +337,7 @@ describe("one site, one line", () => {
                 "}",
             ],
         };
-        expect(named(files, "a.ts", / get /)).toEqual(["10 get → a.ts:2:get"]);
+        expect(await drawn(files, "a.ts", /^get\(\)$/)).toEqual(["10 call get()"]);
         // A field declared without a value holds nothing until assigned, so its assignment says what it holds; JSDoc on it is its type.
         const fields = {
             "a.js": [
@@ -330,15 +352,15 @@ describe("one site, one line", () => {
                 "function makeIt() { return null }",
             ],
         };
-        expect(named(fields, "a.js", / get /)).toEqual(["7 get → a.js:1:get", "7 get → a.js:1:get"]);
+        expect(await drawn(fields, "a.js", /^get\(\)$/)).toEqual(["7 call get()", "7 call get()"]);
         const typed = { "a.ts": ["export class Store { get() {} }", "declare function makeIt(): any", "export class Holder {", "  store: Store", "  constructor() { this.store = makeIt() }", "  read() { this.store.get() }", "}"] };
-        expect(named(typed, "a.ts", / get /)).toEqual(["6 get → a.ts:1:get"]);
+        expect(await drawn(typed, "a.ts", /^get\(\)$/)).toEqual(["6 call get()"]);
         // A value of several types at once is no such merge: `T & typeof Local` has Local's members.
         const both = { "a.ts": ["import type { Ext } from 'ext'", "export const Local = { get() {} }", "declare const v: Omit<Ext, 'get'> & typeof Local", "v.get()"] };
-        expect(named(both, "a.ts", / get /)).toEqual(["4 get → a.ts:2:get"]);
+        expect(await drawn(both, "a.ts", /^get\(\)$/)).toEqual(["4 call get()"]);
     });
 
-    it("draws nothing for a value of either of two branches unless both name one declaration", () => {
+    it("draws nothing for a value of either of two branches unless both name one declaration", async () => {
         const files = {
             "a.ts": [
                 "export class Base { stop() {} }",
@@ -353,20 +375,20 @@ describe("one site, one line", () => {
                 "}",
             ],
         };
-        expect(named(files, "a.ts", / (run|stop) /)).toEqual(["7 stop → a.ts:1:stop"]);
+        expect(await drawn(files, "a.ts", /^(run|stop)\(\)$/)).toEqual(["7 call stop()"]);
     });
 
-    it("lets `const X = require('m')` name what X holds, and its own declaration only when it holds nothing read", () => {
+    it("lets `const X = require('m')` name what X holds, and its own declaration only when it holds nothing read", async () => {
         const files = {
             "lib.js": ["function main() {}", "module.exports = main"],
             "use.js": ["const lib = require('./lib.js')", "const pkg = require('pkg')", "lib()", "pkg()"],
         };
-        expect(refs(files, "use.js")).toEqual(["3 lib → lib.js:1", "4 pkg → use.js:2"]);
+        expect(await drawn(files, "use.js")).toEqual(["3 call main()", "4 call pkg"]);
     });
 });
 
 describe("`Object.assign`'s result", () => {
-    it("names what its first argument names; a member is the last argument's that has it", () => {
+    it("names what its first argument names; a member is the last argument's that has it", async () => {
         const files = {
             "a.js": [
                 "function assert(v) {}",
@@ -382,14 +404,15 @@ describe("`Object.assign`'s result", () => {
                 "options.parse()",
             ],
         };
-        expect(refs(files, "a.js").filter((r) => / (strict|helper|format|parse) /.test(r))).toEqual([
-            "4 strict → a.js:2",
-            "4 helper → a.js:3",
-            "5 strict → a.js:2",
-            "6 strict → a.js:2",
-            "6 helper → a.js:3",
-            "10 format → a.js:8",
-            "11 parse → a.js:7:parse",
+        expect(await drawn(files, "a.js", /^(strict|helper|override|parse)\(\)$/)).toEqual([
+            "4 value strict()",
+            "4 value helper()",
+            "5 call strict()",
+            "6 value strict()",
+            "6 call helper()",
+            "9 value override()",
+            "10 call override()",
+            "11 call parse()",
         ]);
     });
 
@@ -412,7 +435,7 @@ describe("`Object.assign`'s result", () => {
         expect(refs(files, "a.ts").filter((r) => / (start|stop) /.test(r))).toEqual(["5 start → a.ts:3:start", "11 start → a.ts:2:start"]);
     });
 
-    it("has no member known past a source that may hold any (unknown, a spread); `export default Object.assign(…)` is its statement", () => {
+    it("has no member known past a source that may hold any (unknown, a spread); `export default Object.assign(…)` is its statement", async () => {
         const files = {
             "a.js": [
                 "export const DEFAULTS = { onError(e) {}, retries: 3 }",
@@ -426,11 +449,11 @@ describe("`Object.assign`'s result", () => {
             "menu.ts": ["function Menu() {}", "function Item() {}", "const parts = { Item }", "export default Object.assign(Menu, parts)"],
             "use.ts": ["import Menu from './menu'", "Menu()", "Menu.Item()"],
         };
-        expect(refs(files, "a.js").filter((r) => / onError /.test(r))).toEqual([]);
-        expect(refs(files, "use.ts")).toEqual(["1 Menu → menu.ts:4", "2 Menu → menu.ts:4", "3 Menu → menu.ts:4", "3 Item → menu.ts:2"]);
+        expect(await drawn(files, "a.js", /^onError\(\)$/)).toEqual([]);
+        expect(await drawn(files, "use.ts")).toEqual(["1 import default", "2 call default", "3 value default", "3 call Item()"]);
         // A dotted name exported as default is what it names, as TypeScript resolves the entity.
         const dotted = { "m.ts": ["export const api = { run() {} }", "export default api.run"], "use.ts": ["import run from './m'", "run()"] };
-        expect(refs(dotted, "use.ts")).toEqual(["1 run → m.ts:1:run", "2 run → m.ts:1:run"]);
+        expect(await drawn(dotted, "use.ts")).toEqual(["1 import run()", "2 call run()"]);
     });
 });
 
@@ -493,7 +516,7 @@ describe("JSDoc types the evaluator doesn't take", () => {
 });
 
 describe("names in types", () => {
-    it("take a function type's, a signature's, an index signature's, a mapped type's, an `infer`'s or a tuple's labels for names, never references to a declaration of the same name", () => {
+    it("take a function type's, a signature's, an index signature's, a mapped type's, an `infer`'s or a tuple's labels for names, never references to a declaration of the same name", async () => {
         const files = {
             "a.ts": [
                 "export const settings = 1",
@@ -508,10 +531,10 @@ describe("names in types", () => {
                 "export type Events = { confirm: [number, settings: () => void, ...rest: string[]] }",
             ],
         };
-        expect(refs(files, "a.ts")).toEqual(["6 Api → a.ts:6", "9 settings → a.ts:1", "9 K → a.ts:2", "9 U → a.ts:3"]);
+        expect(await drawn(files, "a.ts")).toEqual(["6 type type Api", "9 type settings", "9 type type K", "9 type type U"]);
     });
 
-    it("take an `infer` for its conditional type's own name, however deep in its `extends` clause it sits", () => {
+    it("take an `infer` for its conditional type's own name, however deep in its `extends` clause it sits", async () => {
         const files = {
             "a.ts": [
                 "export interface R { r: number }",
@@ -523,7 +546,29 @@ describe("names in types", () => {
                 "export type Plain = R",
             ],
         };
-        expect(refs(files, "a.ts")).toEqual(["7 R → a.ts:1"]);
+        expect(await drawn(files, "a.ts")).toEqual(["7 type type R"]);
+    });
+});
+
+describe("a cycle of bindings", () => {
+    // `b` is `a`: asked after `a`, it must not keep the `cycle` it read while `a` was being made.
+    it("gives each binding one value, whichever is asked first", () => {
+        const f = readFacts("a.ts", ["class A { run() {} }", "declare const flag: boolean", "const a = flag ? new A() : b", "const b = a"].join("\n"));
+        const asked = (order: string[]) => {
+            const { bindingVal } = createEvaluator([f], NO_BUILTINS);
+            const values = new Map(
+                order.map((name) => {
+                    const b = bindingOf(f.module, name, VALUE);
+                    invariant(b, name);
+                    const v = bindingVal(f, b);
+                    return [name, { shapes: v.shapes.length, unknown: v.unknown, uncertain: v.uncertain }];
+                }),
+            );
+            return [values.get("a"), values.get("b")];
+        };
+        const each = { shapes: 1, unknown: "cycle", uncertain: "cycle" };
+        expect(asked(["a", "b"])).toEqual([each, each]);
+        expect(asked(["b", "a"])).toEqual([each, each]);
     });
 });
 
@@ -531,16 +576,16 @@ describe("the builtin rule", () => {
     const changed = (paths: string[]) => new Set(paths);
 
     it("takes a Node built-in for the repository's own file in nodejs/node and oven-sh/bun, only when the PR changes it", () => {
-        const node = builtinRule({ owner: "nodejs", repo: "node", number: 1 }, changed(["lib/events.js", "lib/fs/promises.js", "lib/test.js"]));
+        const node = builtinRule({ owner: "nodejs", name: "node", number: 1 }, changed(["lib/events.js", "lib/fs/promises.js", "lib/test.js"]));
         expect(["events", "node:events", "fs/promises", "node:test", "test", "path"].map(node)).toEqual(["lib/events.js", "lib/events.js", "lib/fs/promises.js", "lib/test.js", null, null]);
-        const bun = builtinRule({ owner: "oven-sh", repo: "bun", number: 1 }, changed(["src/js/node/events.ts", "src/js/node/fs.promises.ts"]));
+        const bun = builtinRule({ owner: "oven-sh", name: "bun", number: 1 }, changed(["src/js/node/events.ts", "src/js/node/fs.promises.ts"]));
         expect(["node:events", "events", "fs/promises", "node:fs"].map(bun)).toEqual(["src/js/node/events.ts", "src/js/node/events.ts", "src/js/node/fs.promises.ts", null]);
-        expect(builtinRule({ owner: "honojs", repo: "hono", number: 1 }, changed(["lib/events.js"]))("events")).toBeNull();
+        expect(builtinRule({ owner: "honojs", name: "hono", number: 1 }, changed(["lib/events.js"]))("events")).toBeNull();
     });
 
     it("links a test that imports the built-in to the changed file's declarations", () => {
         const files = { "src/js/node/events.ts": ["export function once() {}"], "test/events.test.ts": ['import { once } from "node:events"', "once()"] };
-        const bun = { paths: () => [], builtin: builtinRule({ owner: "oven-sh", repo: "bun", number: 1 }, new Set(Object.keys(files))) };
+        const bun = { paths: () => [], builtin: builtinRule({ owner: "oven-sh", name: "bun", number: 1 }, new Set(Object.keys(files))) };
         expect(refs(files, "test/events.test.ts", bun)).toEqual(["1 once → src/js/node/events.ts:1", "2 once → src/js/node/events.ts:1"]);
         expect(refs(files, "test/events.test.ts")).toEqual([]);
     });

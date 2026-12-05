@@ -1,6 +1,4 @@
-/** Python: linked by its rule table (`linker.ts`); a method's card is named for its class, `Store.delete()`. */
-
-import type { LanguagePack } from "../pack.ts";
+import type { LanguagePack } from "../../engine/pack.ts";
 
 export const PYTHON: LanguagePack = {
     id: "py",

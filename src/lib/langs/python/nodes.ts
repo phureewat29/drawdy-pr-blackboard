@@ -1,35 +1,29 @@
-/** Python's syntax nodes as the rule table and the resolver read them: tree-sitter-python 0.25.0's. */
+/** Node shapes of tree-sitter-python 0.25.0. */
 
-import { namedChildren, textOf, type Flat } from "../../syntax.ts";
+import { namedChildren, textOf, type Flat } from "../../engine/syntax.ts";
 
 export const PATTERNS = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "parenthesized_expression", "list_splat_pattern", "list_splat", "as_pattern_target", "expression_list"]);
 
-/** Every name a target binds: `a`, `a, (b, *c)`, but not `x.y` or `x[i]`. */
-export const targets = (t: Flat, n: number, out: number[] = []): number[] => {
-    if (n < 0) return out;
-    const ty = t.type[n];
-    if (ty === "identifier") out.push(n);
-    else if (PATTERNS.has(ty)) for (const c of namedChildren(t, n)) targets(t, c, out);
-    return out;
+export const identifiersIn = (t: Flat, n: number): number[] => namedChildren(t, n).filter((c) => t.type[c] === "identifier");
+
+export const targets = (t: Flat, n: number): number[] => {
+    if (n < 0) return [];
+    if (t.type[n] === "identifier") return [n];
+    return PATTERNS.has(t.type[n]) ? namedChildren(t, n).flatMap((c) => targets(t, c)) : [];
 };
 
-/** Every attribute a target sets: `x.y`, `a, x.y = ...`. */
-export const attributeTargets = (t: Flat, n: number, out: number[] = []): number[] => {
-    if (n < 0) return out;
-    if (t.type[n] === "attribute") out.push(n);
-    else if (PATTERNS.has(t.type[n])) for (const c of namedChildren(t, n)) attributeTargets(t, c, out);
-    return out;
+export const attributeTargets = (t: Flat, n: number): number[] => {
+    if (n < 0) return [];
+    if (t.type[n] === "attribute") return [n];
+    return PATTERNS.has(t.type[n]) ? namedChildren(t, n).flatMap((c) => attributeTargets(t, c)) : [];
 };
 
-/** The class a function definition sits in directly, through decorators. */
 export const classOfMethod = (t: Flat, fn: number): number => {
-    let p = t.parent[fn];
-    if (p >= 0 && t.type[p] === "decorated_definition") p = t.parent[p];
-    if (p >= 0 && t.type[p] === "block") p = t.parent[p];
+    const through = (x: number, type: string) => (x >= 0 && t.type[x] === type ? t.parent[x] : x);
+    const p = through(through(t.parent[fn], "decorated_definition"), "block");
     return p >= 0 && t.type[p] === "class_definition" ? p : -1;
 };
 
-/** Whether a statement sits right in a class body. */
 export const inClassBody = (t: Flat, stmt: number): boolean => {
     const block = stmt >= 0 ? t.parent[stmt] : -1;
     return block >= 0 && t.type[block] === "block" && t.type[t.parent[block]] === "class_definition";

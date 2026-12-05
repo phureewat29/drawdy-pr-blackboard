@@ -1,13 +1,7 @@
-/**
- * TypeScript and JavaScript: two packs, for their own extensions, grammars
- * and keywords, which share their line patterns and one linker (`linker.ts`),
- * since a TypeScript file imports JavaScript ones and the other way round.
- * `.vue` and `.svelte` files are components: the linker reads their script
- * blocks (`components.ts`), and line patterns those whose blocks it can't.
- */
+/** Two packs share one linker, since each imports the other's files. */
 
-import { C_LIKE } from "../c-family.ts";
-import type { CaseRule, LanguagePack, Lines } from "../pack.ts";
+import { C_LIKE } from "../../engine/c-like.ts";
+import type { CaseRule, LanguagePack, Lines } from "../../engine/pack.ts";
 
 /** Classes, types (not `type X,` inside a multi-line import), functions, top-level values, and the members of a class. */
 const JS_LINES: Lines = {

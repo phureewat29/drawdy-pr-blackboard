@@ -1,15 +1,11 @@
 /**
- * The JDK's types that classes most often extend or implement, with their
- * supertypes: what Java's resolver needs to know a class's members when its
- * chain runs through the JDK (`langs/java/`). Generated from JDK 21.0.12.1 by
- * reflection (public and protected members; a method overriding one of its
- * supertypes' of the same parameter types left out). One type a line:
- * `fqn|kind|supertypes|methods|fields|member types`. The kind is `c` or
- * `i`, or `C` or `I` for a type listed for its supertypes alone, whose
- * members are not known. A method is `name(types)` after `s:` (static),
- * `p:` (protected) and `a:` (abstract), `...` closing varargs, `?` a
- * type variable; `!n` stands for the nth name of `JDK_ALIASES` and `@n.`
- * for the nth package of `JDK_PACKAGES`.
+ * The JDK's types that classes most often extend or implement, with their supertypes: what Java's resolver needs to
+ * know a class's members when its chain runs through the JDK. Generated from JDK 21.0.12.1 by reflection (public and
+ * protected members; a method overriding one of its supertypes' of the same parameter types left out). One type a line:
+ * `fqn|kind|supertypes|methods|fields|member types`. The kind is `c` or `i`, or `C` or `I` for a type listed for its
+ * supertypes alone, whose members are not known. A method is `name(types)` after `s:` (static), `p:` (protected) and
+ * `a:` (abstract), `...` closing varargs, `?` a type variable; `!n` stands for name n (base 36) of `JDK_ALIASES` and
+ * `@n.` for package n of `JDK_PACKAGES`.
  */
 
 export const JDK_PACKAGES = ["java.lang","java.util.function","java.util","java.io","java.util.concurrent","java.net","javax.lang.model.util","javax.net.ssl","javax.tools","java.lang.reflect","java.time.temporal","java.security","javax.lang.model.element","java.nio","java.util.concurrent.locks","java.lang.constant","javax.lang.model.type","java.nio.channels","java.util.logging","java.security.cert","java.lang.ref","java.nio.file","java.lang.invoke","javax.annotation.processing","java.util.concurrent.atomic","javax.security.auth","java.util.random","java.util.stream","javax.management","java.beans","java.nio.charset","java.time","java.math","java.nio.file.attribute","java.lang.annotation","java.lang.instrument","java.time.format","java.util.zip"];
@@ -426,9 +422,8 @@ export const JDK_TYPES = String.raw`@t.PropertyChangeListener|i|!3m|a:propertyCh
 @8.SimpleJavaFileObject|c|!1,!2d||kind uri|`;
 
 /**
- * The packages outside java.* that JDK 21.0.12.1's modules export, by the
- * package around each: `javax.swing.plaf|basic metal multi nimbus synth`.
- * A build takes their types from the JDK, whatever a source root holds.
+ * The packages outside java.* that JDK 21.0.12.1's modules export: a build takes their types from the JDK, whatever a
+ * source root holds. By the package around each: `javax.swing.plaf|basic metal multi nimbus synth`.
  */
 export const JDK_EXPORTS = String.raw`com.sun.java.accessibility|util
 com.sun|jdi management

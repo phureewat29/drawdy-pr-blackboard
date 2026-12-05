@@ -1,6 +1,4 @@
-/** Go: linked by its rule table (`linker.ts`); a method's card is named for its receiver's type, `Server.Start()`. */
-
-import type { LanguagePack } from "../pack.ts";
+import type { LanguagePack } from "../../engine/pack.ts";
 
 export const GO: LanguagePack = {
     id: "go",
