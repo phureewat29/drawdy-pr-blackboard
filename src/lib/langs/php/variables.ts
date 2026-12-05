@@ -56,11 +56,11 @@ const nameOf = (t: Flat, n: number): string => textOf(t, n).slice(1);
 
 const ownsVariables = (ty: string): boolean => FUNCTIONS.has(ty) || ty.endsWith("class") || ty === "class_declaration";
 
-/** A body's nodes in order, skipping the inside of nested functions and classes but keeping their own nodes. */
+/** A body's nodes in order, skipping the inside of nested functions and classes (an arrow function's body too) but keeping their own nodes. */
 const ownNodes = (t: Flat, body: number): number[] => {
     const nodes: number[] = [];
     // hot path: a one-pass scanner over the body whose cursor jumps past each nested function's or class's subtree
-    for (let n = body, end = body < 0 ? body : afterSubtree(t, body); n < end; n = ownsVariables(t.type[n]) && n !== body ? afterSubtree(t, n) : n + 1) nodes.push(n);
+    for (let n = body, end = body < 0 ? body : afterSubtree(t, body); n < end; n = ownsVariables(t.type[n]) ? afterSubtree(t, n) : n + 1) nodes.push(n);
     return nodes;
 };
 

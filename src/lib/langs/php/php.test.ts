@@ -781,6 +781,14 @@ class ATest extends \PHPUnit\Framework\TestCase
         expect(found).toEqual(["src/A.php:8 call B::pub()", "src/A.php:9 call B::pub()", "src/A.php:10 call B::pub()"]);
     });
 
+    it("are what a closure an arrow function returns takes from the code around the arrow, never a write in the closure", async () => {
+        const found = await calls({
+            "src/B.php": B,
+            "src/C.php": php("App", "class C\n{\n    public function pub(): void {}\n}"),
+            "src/A.php": php("App", "class A\n{\n    public function go(B $b): void\n    {\n        $f = fn () => function () use ($b) {\n            $b->pub();\n            $b = new C();\n        };\n    }\n}"),
+        });
+        expect(found.filter((l) => l.includes("::pub()"))).toEqual(["src/A.php:9 call B::pub()"]);
+    });
 
     it("read a property declared and visible, which `__get` never serves; leave a private one from another class, and an untyped one", async () => {
         const found = await calls({
