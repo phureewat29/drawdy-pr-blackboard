@@ -2,12 +2,15 @@
  * @jest-environment jsdom
  */
 import { describe, expect, it, jest } from "@jest/globals";
-import { excalidrawFixture, honoFixture } from "../test/fixture.ts";
-import { EVERY_BLOCK } from "../test/synthetic.ts";
-import { Lexer } from "../vendor/marked.ts";
-import { INLINE, emojify, escapeText, lexMarkdown, markdownBlocks, markdownHeight, markdownHtml, segments, segmentsHtml, type MdToken } from "./markdown.ts";
+import { present } from "../../test/result.ts";
+import { excalidrawFixture, honoFixture } from "../../test/fixture.ts";
+import { EVERY_BLOCK } from "../../test/synthetic.ts";
+import { range } from "../../vendor/es-toolkit.ts";
+import { Lexer } from "../../vendor/marked.ts";
+import { blocksHeight, lexMarkdown, markdownBlocks, markdownHtml, segmentsHtml } from "./markdown.ts";
+import type { MdToken } from "./markdown/lex.ts";
+import { segments } from "./segments.ts";
 
-/** The rendered HTML parsed as a browser would, to read what a reader sees. */
 const dom = (html: string) => {
     const root = document.createElement("div");
     root.innerHTML = html;
@@ -16,6 +19,7 @@ const dom = (html: string) => {
 
 const card = (body: string) => markdownHtml(lexMarkdown(body), "card");
 const page = (body: string) => markdownHtml(lexMarkdown(body), "page");
+const height = (body: string) => blocksHeight(markdownBlocks(lexMarkdown(body), 608));
 
 describe("Markdown on the PR card", () => {
     it("renders hono's description: paragraphs, inline code, a nested list, headings and a task list", () => {
@@ -52,23 +56,29 @@ describe("Markdown on the PR card", () => {
         expect(root.querySelector("hr")).not.toBeNull();
     });
 
-    it("lets no raw HTML, script or handler through, and fetches nothing", () => {
-        for (const html of [card(EVERY_BLOCK), page(EVERY_BLOCK)]) {
-            const root = dom(html);
-            expect(root.querySelectorAll("script, iframe, img, a, input, style")).toHaveLength(0);
-            expect([...root.querySelectorAll("*")].flatMap((el) => [...el.attributes].map((a) => a.name)).filter((name) => name.startsWith("on"))).toEqual([]);
-            expect(html).not.toMatch(/<(script|iframe|img)\b/i);
-            expect(html).not.toContain("alert(");
-            expect(html).not.toContain("Thanks for the pull request");
-            expect(root.querySelector("p br")?.parentElement?.textContent).toBe("Centredtext");
-        }
+    it.each([
+        ["card", card],
+        ["panel", page],
+    ])("lets no raw HTML, script or handler through on the %s, and fetches nothing", (_, render) => {
+        const html = render(EVERY_BLOCK);
+        const root = dom(html);
+        expect(root.querySelectorAll("script, iframe, img, a, input, style")).toHaveLength(0);
+        expect([...root.querySelectorAll("*")].flatMap((el) => [...el.attributes].map((a) => a.name)).filter((name) => name.startsWith("on"))).toEqual([]);
+        expect(html).not.toMatch(/<(script|iframe|img)\b/i);
+        expect(html).not.toContain("alert(");
+        expect(html).not.toContain("Thanks for the pull request");
+        expect(root.querySelector("p br")?.parentElement?.textContent).toBe("Centredtext");
+    });
+
+    it("drops a tag named like a member every object has, keeping its text", () => {
+        expect([card("<constructor>kept</constructor>"), page("a <constructor>b</constructor>")]).toEqual(["<p>kept</p>", "<p>a b</p>"]);
     });
 
     it("shows images as chips, a bare attachment link as Attachment, and entities as their characters", () => {
         const root = dom(card(EVERY_BLOCK));
         expect([...root.querySelectorAll(".md-chip")].map((c) => c.textContent)).toEqual(["Image: a screenshot of the output", "Image: raw image", "Attachment"]);
         expect(root.textContent).toContain("R&D says 5 < 6.");
-        expect(escapeText("a &amp; b & c <d>")).toBe("a &amp; b &amp; c &lt;d&gt;");
+        expect(segmentsHtml(segments("a &amp; b & c <d>"))).toBe("a &amp; b &amp; c &lt;d&gt;");
     });
 
     it("shows a details block open on the card, each summary a bold line over what it holds, and a real one in the panel", () => {
@@ -96,17 +106,17 @@ describe("Markdown on the PR card", () => {
         // marked recurses once per nested quote: thousands overflow its stack.
         const deep = `${"> ".repeat(6_000)}deep & <b>`;
         expect(card(deep)).toBe(`<p>${"&gt; ".repeat(6_000)}deep &amp; &lt;b&gt;</p>`);
-        expect(markdownHeight(lexMarkdown(deep), 608)).toBeGreaterThan(21);
+        expect(height(deep)).toBeGreaterThan(21);
     });
 
     it("estimates heights from GitHub's metrics, a little over", () => {
-        expect(markdownHeight(lexMarkdown(""), 608)).toBe(0);
-        expect(markdownHeight(lexMarkdown("A made-up pull request for testing the board layout."), 608)).toBe(Math.ceil(21 * 1.03));
-        const hono = markdownHeight(lexMarkdown(honoFixture().pr.body), 608);
+        expect(height("")).toBe(0);
+        expect(height("A made-up pull request for testing the board layout.")).toBe(Math.ceil(21 * 1.03));
+        const hono = height(honoFixture().pr.body);
         expect(hono).toBeGreaterThan(500);
         expect(hono).toBeLessThan(700);
         // A details block counts as the card shows it, open: its summary a line, then each block it holds.
-        expect(markdownHeight(lexMarkdown("<details><summary>X</summary>\n\nlong\n\nlong\n\n</details>"), 608)).toBe(Math.ceil((3 * (21 + 16) - 16) * 1.03));
+        expect(height("<details><summary>X</summary>\n\nlong\n\nlong\n\n</details>")).toBe(Math.ceil((3 * (21 + 16) - 16) * 1.03));
         expect(markdownBlocks(lexMarkdown("<details><summary>X</summary>Body text</details>"), 608)).toEqual([2 * (21 + 16)]);
     });
 
@@ -119,10 +129,21 @@ describe("Markdown on the PR card", () => {
 describe("lexing a description", () => {
     const fill = (unit: string, n: number) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
 
-    it("lexes hono's and excalidraw's descriptions exactly as marked does", () => {
-        for (const body of [honoFixture().pr.body, excalidrawFixture().pr.body, EVERY_BLOCK]) {
-            expect(lexMarkdown(body)).toEqual((Lexer.lex(body, { gfm: true }) as MdToken[]).filter((t) => t.type !== "space"));
-        }
+    const withoutAlerts = (tokens: MdToken[]): unknown => JSON.parse(JSON.stringify(tokens, (key, value: unknown) => (key === "alert" ? undefined : value)));
+    const isSpace = (t: unknown): boolean => typeof t === "object" && t !== null && "type" in t && t.type === "space";
+    // `marked`'s `lex` is untyped JavaScript, so its tokens are read as unknown.
+    const markedTokens = (body: string): unknown[] => Lexer.lex(body, { gfm: true });
+
+    it.each([
+        ["hono's description", () => honoFixture().pr.body],
+        ["excalidraw's description", () => excalidrawFixture().pr.body],
+        ["every block", () => EVERY_BLOCK],
+    ])("lexes %s exactly as marked does, alerts marked besides", (_, body) => {
+        expect(withoutAlerts(lexMarkdown(body()))).toEqual(markedTokens(body()).filter((t) => !isSpace(t)));
+    });
+
+    it("marks an alert's kind", () => {
+        expect(lexMarkdown(EVERY_BLOCK).find((t) => t.type === "blockquote" && t.alert)?.alert?.kind).toBe("WARNING");
     });
 
     it("shows a long run dense with emphasis as typed, at once, in a paragraph, a list item, a cell, a heading or an alert", () => {
@@ -134,12 +155,13 @@ describe("lexing a description", () => {
         // The alert's own label is the only bold left.
         expect(html.map((h) => /<em>|<strong>/.test(h.replace("<p><strong>Note</strong></p>", "")))).toEqual([false, false, false, false, false]);
         expect(html[0] === `<p>${run.trim()}</p>`).toBe(true);
-        expect(dom(html[4]).querySelector(".md-alert.note")!.textContent).toContain("*a _b *a _b");
+        expect(present(dom(html[4]).querySelector(".md-alert.note")).textContent).toContain("*a _b *a _b");
     });
 
     it("lexes a long run with few delimiters, and a short dense one, until the description has spent its budget on dense runs", () => {
         expect(page(`${"word ".repeat(3000)}*kept* \`code\``)).toContain("<em>kept</em> <code>code</code>");
-        const dense = fill("*a* _b_ ", INLINE.short);
+        // 2,000 characters: the most a dense run may be and still lex.
+        const dense = fill("*a* _b_ ", 2000);
         const paragraphs = [...dom(page(Array.from({ length: 12 }, () => dense).join("\n\n"))).querySelectorAll("p")];
         expect(paragraphs.map((p) => p.querySelector("em") !== null)).toEqual([...Array(8).fill(true), ...Array(4).fill(false)]);
     });
@@ -149,10 +171,11 @@ describe("lexing a description", () => {
         const changes = Array.from({ length: 30 }, (_, i) => `Fix \`parse_type_${i}\` in \`src/parser/type_${i}.rs\` ([#${12000 + i}](https://github.com/acme/widget/pull/${12000 + i}))`).join("\n");
         // A 3.3 KB Rust paragraph of code spans and links.
         const prose = Array.from({ length: 28 }, (_, i) => `The \`try_parse_ts_${i}\` helper now calls \`skip_trivia\` before \`bump_any\`, see [the spec](https://tc39.es/ecma262/#sec-${i}).`).join(" ");
-        for (const [body, codes, links] of [[`## Changes\n\n${changes}`, 60, 30], [prose, 84, 28]] as const) {
-            const html = page(body);
-            expect([html.match(/<code>/g)?.length, html.match(/class="md-link"/g)?.length, html.includes("`")]).toEqual([codes, links, false]);
-        }
+        const counts = (html: string) => [html.match(/<code>/g)?.length, html.match(/class="md-link"/g)?.length, html.includes("`")];
+        expect([`## Changes\n\n${changes}`, prose].map((body) => counts(page(body)))).toEqual([
+            [60, 30, false],
+            [84, 28, false],
+        ]);
         const t0 = performance.now();
         const html = page(`${"*".repeat(200)}${"lorem ipsum dolor sit amet ".repeat(2420)}`);
         expect(performance.now() - t0).toBeLessThan(1000);
@@ -168,9 +191,9 @@ describe("lexing a description", () => {
             expect(lexing.map((spy) => spy.mock.calls.length)).toEqual([0, 0, 0]);
             const leads = [...dom(html).querySelectorAll(".md-alert")].map((a) => a.querySelectorAll("p")[1]);
             expect(leads.map((p) => p.querySelector("em") !== null)).toEqual([...Array(8).fill(true), ...Array(4).fill(false)]);
-            expect(leads[11].textContent!.startsWith("*a* _b_")).toBe(true);
+            expect(present(leads[11].textContent).startsWith("*a* _b_")).toBe(true);
         } finally {
-            for (const spy of lexing) spy.mockRestore();
+            lexing.forEach((spy) => spy.mockRestore());
         }
         expect(page("> [!WARNING]  \n> `code` first [link](u).")).toBe('<blockquote class="md-alert warning"><p><strong>Warning</strong></p><p><code>code</code> first <span class="md-link" title="u">link</span>.</p></blockquote>');
         expect(page("> [!TIP] same line *em*")).toBe('<blockquote class="md-alert tip"><p><strong>Tip</strong></p><p>same line <em>em</em></p></blockquote>');
@@ -183,7 +206,7 @@ describe("lexing a description", () => {
             const first = lexMarkdown(body);
             expect(lexMarkdown(body)).toBe(first);
             expect(blocks.mock.calls.filter(([src]) => src === body)).toHaveLength(1);
-            for (let i = 0; i < 4; i++) lexMarkdown(`${body} ${i}`);
+            range(4).forEach((i) => lexMarkdown(`${body} ${i}`));
             expect(lexMarkdown(body)).not.toBe(first);
             expect(lexMarkdown(body)).toEqual(first);
             expect(blocks.mock.calls.filter(([src]) => src === body)).toHaveLength(2);
@@ -205,8 +228,8 @@ describe("titles", () => {
     });
 
     it("show GitHub's emoji shortcodes as GitHub does, in titles and descriptions, never in code, and leave unknown names", () => {
-        expect(emojify(":tada: feat: graceful cookie transition")).toBe("🎉 feat: graceful cookie transition");
-        expect(emojify("node:events: single listeners")).toBe("node:events: single listeners");
+        expect(segments(":tada: feat: graceful cookie transition")).toEqual([{ text: "🎉 feat: graceful cookie transition", code: false }]);
+        expect(segments("node:events: single listeners")).toEqual([{ text: "node:events: single listeners", code: false }]);
         expect(segments(":rocket: ship `:tada:`")).toEqual([
             { text: "🚀 ship ", code: false },
             { text: ":tada:", code: true },

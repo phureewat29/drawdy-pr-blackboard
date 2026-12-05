@@ -1,35 +1,23 @@
-/**
- * Syntax colouring for diff cards: a small tokenizer, line by line, that
- * marks comments, strings, numbers, keywords, calls and type names. Vendored
- * because the marketplace allows no npm imports; precise enough to read a
- * diff by, not a parser.
- */
+/** A line-by-line tokenizer, precise enough to read a diff by, not a parser. */
 
-import { PACKS } from "./langs/index.ts";
-import type { Highlight } from "./langs/pack.ts";
-import { packById, type Language } from "./language.ts";
+import { escape as escapeHtml } from "../../vendor/es-toolkit.ts";
+import { PACKS } from "../registry/packs.ts";
+import type { Highlight } from "../engine/pack.ts";
+import { packById, type Language } from "../registry/language.ts";
 
-/** Carried from line to line: whether a block comment is still open. */
 export type HighlightState = { inBlock: boolean };
 
-const words = (s: string) => new Set(s.split(" "));
-
-/** Each pack's keywords, by its id. */
-const KEYWORDS = new Map(PACKS.flatMap((p) => (p.highlight && p.highlight.keywords ? [[p.id, words(p.highlight.keywords)] as const] : [])));
-
-export const escapeHtml = (s: string): string =>
-    s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const KEYWORDS = new Map(PACKS.flatMap((p) => (p.highlight && p.highlight.keywords ? [[p.id, new Set(p.highlight.keywords.split(" "))] as const] : [])));
 
 const span = (cls: string, text: string) => `<span class="${cls}">${escapeHtml(text)}</span>`;
 
-/** Where a string starting at `i` ends, past its closing quote; a backslash escapes the character after it. */
 const stringEnd = (text: string, i: number): number => {
     let j = i + 1;
+    // hot path: a one-pass string scanner, as `highlightLine`; a backslash skips the character after it
     while (j < text.length && text[j] !== text[i]) j += text[j] === "\\" ? 2 : 1;
     return j + 1;
 };
 
-/** A word as a keyword, a call, a type name (capitalised, unless the language says not) or plain text; `after` is what follows it. */
 const wordHtml = (word: string, after: string, keywords: ReadonlySet<string> | undefined, look: Highlight | undefined): string => {
     if (keywords?.has(word)) return span("k", word);
     if (after.startsWith("(") || (after.startsWith("<") && /^<[\w\s,.]*>\s*\(/.test(after))) return span("f", word);
@@ -37,10 +25,7 @@ const wordHtml = (word: string, after: string, keywords: ReadonlySet<string> | u
     return escapeHtml(word);
 };
 
-/**
- * One line as HTML with `<span class>` marks: c comment, s string, n number,
- * k keyword, f call, t type. Updates `state` for the next line.
- */
+// Classes: c comment, s string, n number, k keyword, f call, t type.
 export const highlightLine = (text: string, lang: Language, state: HighlightState): string => {
     const look = packById(lang)?.highlight;
     if (lang === "text" || look === false) return escapeHtml(text);
@@ -49,13 +34,14 @@ export const highlightLine = (text: string, lang: Language, state: HighlightStat
     const keywords = KEYWORDS.get(lang);
     let out = "";
     let i = 0;
+    // hot path: a one-pass tokenizer over every line a card or pane shows, the open block comment its state
     while (i < text.length) {
         if (state.inBlock) {
             const end = text.indexOf("*/", i);
             const stop = end < 0 ? text.length : end + 2;
             out += span("c", text.slice(i, stop));
             i = stop;
-            if (end >= 0) state.inBlock = false;
+            state.inBlock = end < 0;
             continue;
         }
         const rest = text.slice(i);
