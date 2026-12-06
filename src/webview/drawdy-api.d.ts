@@ -1,7 +1,7 @@
 import type { DrawdyWebviewApi } from "@drawdy/driver-protocol";
 
 declare global {
-    /** Injected into every webview document by Drawdy at runtime. Call once. */
+    /** Drawdy injects it at runtime; call it once. */
     function acquireDrawdyApi(): DrawdyWebviewApi;
 }
 

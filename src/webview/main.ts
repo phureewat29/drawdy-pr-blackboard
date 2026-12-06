@@ -1,31 +1,23 @@
-import type { DriverToWebview, WebviewToDriver } from "../shared/protocol.ts";
-import type { createPanel } from "./panel.ts";
+/** Bundled with its imports into src/webview/script.ts by `node scripts/worker.ts panel`; the page inlines it. */
 
-export type Factories = { createPanel: typeof createPanel };
+import type { WebviewToDriver } from "../shared/protocol.ts";
+import { invariant } from "../vendor/es-toolkit.ts";
+import { driverMessage, examplesOf } from "./messages.ts";
+import { createPanel } from "./panel.ts";
 
-/**
- * The webview's entry point: wires Drawdy's webview API to the panel. The factory arrives as an argument because
- * each function is serialized into the webview on its own (driver/webview-html.ts).
- */
-export const webviewMain = ({ createPanel }: Factories): void => {
-    const api = acquireDrawdyApi();
-    const post = (message: WebviewToDriver) => api.postMessage(message);
-    const panel = createPanel({ post, document });
-    const theme = document.getElementById("theme");
+const api = acquireDrawdyApi();
+const post = (message: WebviewToDriver) => api.postMessage(message);
+// The examples come with the page, so the panel's script carries no Markdown parser.
+const examples = examplesOf(document.getElementById("examples")?.textContent);
+const theme = document.getElementById("theme");
+const root = document.getElementById("panel");
+invariant(root, "The panel's page has no #panel");
+const panel = createPanel(root, post, examples);
 
-    api.onMessage((raw) => {
-        if (typeof raw !== "object" || raw === null || !("type" in raw)) return;
-        const message = raw as DriverToWebview;
-        switch (message.type) {
-            case "theme":
-                if (theme) theme.textContent = `:root{${message.css}}`;
-                return;
-            case "view":
-                return panel.show(message.view);
-            default:
-                return;
-        }
-    });
+api.onMessage((raw) => {
+    const message = driverMessage(raw);
+    if (message?.type === "theme" && theme) theme.textContent = `:root{${message.css}}`;
+    if (message?.type === "view") panel.show(message.view);
+});
 
-    post({ type: "ready" });
-};
+post({ type: "ready" });
