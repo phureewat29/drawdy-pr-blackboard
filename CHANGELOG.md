@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0
+
+- Open PRs from private repositories with a fine-grained, read-only GitHub
+  token, kept encrypted in Drawdy's key store.
+- With a token saved, the start view lists the repositories it can read,
+  each with its number of open PRs. A repository lists its open PRs, newest
+  first, then its closed and merged ones.
+- PHP: a variable a closure takes from around an arrow function keeps its
+  own type, so its calls link to the right method.
+- A new icon.
+
 ## 1.3.2
 
 - Cards and Read all follow each reader's Drawdy theme and switch with it.
