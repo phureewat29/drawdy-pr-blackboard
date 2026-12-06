@@ -1,213 +1,169 @@
-/**
- * The driver Drawdy activates: it registers the panel's button and the subscriptions the board needs, then routes
- * Drawdy's events and the panel's messages to the opener, the rebuilder, the clearer and the navigator.
- */
-
 import type { DriverModule, DriverSubscriptionEvent } from "@drawdy/driver-protocol";
-import { serial } from "../lib/fp.ts";
-import { createGithub } from "../lib/github.ts";
-import type { Point } from "../lib/layout.ts";
-import { appIcon } from "../shared/app-icon.ts";
-import { createSweeper } from "./board.ts";
-import { createChannel } from "./channel.ts";
-import { createClearer } from "./clearer.ts";
-import { createDdp } from "./ddp.ts";
-import { markOf } from "./elements.ts";
-import { createFileReader } from "./files.ts";
-import { createNavigator } from "./navigator.ts";
-import { fetchGithubOrJsdelivr } from "./network.ts";
-import { reviewAt } from "./open.ts";
-import { createOpener } from "./opener.ts";
-import { createPanelFeed } from "./panel-feed.ts";
-import { createParser } from "./parser.ts";
-import { quiet } from "./progress.ts";
-import { watchQuota } from "./quota.ts";
-import { CLOSE_BUTTON, DRAG_HANDLE, createPopover } from "./read-all.ts";
-import { createRebuilder } from "./rebuilder.ts";
-import { createStore } from "./store.ts";
-import { explain } from "./words.ts";
+import { createGithub } from "../lib/github/github.ts";
+import type { Point } from "../lib/core/geometry.ts";
+import type { Result } from "../lib/core/result.ts";
+import { createAccess } from "./github/access.ts";
+import { appIcon } from "./app-icon.ts";
+import { createSweeper } from "./board/board.ts";
+import { createChannel } from "./panel/channel.ts";
+import { createDdp } from "./host/ddp.ts";
+import { markOf } from "./board/elements.ts";
+import { DONE, type Done, type Refused } from "./report/failure.ts";
+import { createFileReader } from "./github/files.ts";
+import { panelMessages } from "./messages.ts";
+import { createNavigator } from "./board/navigator.ts";
+import { fetchGithubOrJsdelivr } from "./host/network.ts";
+import { createOpener } from "./tasks/opener.ts";
+import { createParser } from "./parser/parser.ts";
+import { quiet } from "./report/progress.ts";
+import { serial } from "../lib/core/promises.ts";
+import { own } from "../lib/core/maps.ts";
+import { noop } from "../vendor/es-toolkit.ts";
+import { watchQuota } from "./github/quota.ts";
+import { CLOSE_BUTTON, DRAG_HANDLE, createPopover } from "./board/popover.ts";
+import { createReviews } from "./github/reviews.ts";
+import { createRepos } from "./github/repos.ts";
+import { createScreens } from "./panel/screens.ts";
+import { createStorage } from "./host/storage.ts";
 
 const ACTION_BUTTON_ID = "pr-blackboard:open";
 
 /** When to retry registering the button, which needs a permission granted only after activation (see `start`). */
 const REGISTER_RETRIES_MS = [800, 2000, 4000, 8000, 15000];
 
+type Events = { [E in DriverSubscriptionEvent as E["type"]]: E };
+
+/** What the driver does on each event it subscribed to: the protocol has others, which it never hears. */
+type EventHandlers = Partial<{ [T in keyof Events]: (event: Events[T]) => void }>;
+
 export type Runtime = {
     start: () => Promise<void>;
     handle: (event: DriverSubscriptionEvent) => Promise<void>;
 };
 
-/** Runs `step`, reporting whether it worked; failures are logged, not thrown. */
-const attempt = (label: string, step: () => Promise<unknown>): Promise<boolean> =>
-    step().then(
-        () => true,
-        (err: unknown) => {
-            console.warn(`[pr-blackboard] ${label} unavailable: ${err instanceof Error ? err.message : String(err)}`);
-            return false;
-        }
-    );
+type Command = () => Promise<Result<unknown, Refused>>;
+
+const inTurn = async (commands: readonly Command[]): Promise<Result<unknown, Refused>> => {
+    for (const command of commands) {
+        const done = await command();
+        if (!done.ok) return done;
+    }
+    return DONE;
+};
+
+const succeeds = async (label: string, commands: readonly Command[]): Promise<boolean> => {
+    const done = await inTurn(commands);
+    if (!done.ok) console.warn(`[pr-blackboard] ${label} unavailable: ${done.error.message}`);
+    return done.ok;
+};
 
 export const createRuntime = (args: Parameters<DriverModule["activate"]>[0]): Runtime => {
     const ddp = createDdp(args.issueCommand, args.manifest.driverId);
-    let styling = args.styling;
+    const state = { styling: args.styling, registered: false };
     const net = watchQuota(fetchGithubOrJsdelivr);
-    const loaders = { github: createGithub(net.fetch), store: createStore(ddp), parser: createParser({ ddp, fetch: fetchGithubOrJsdelivr }) };
+    // `screens` is made below: these deps may only store `push`, never call it while being made.
+    const push = () => screens.push();
+    const storage = createStorage(ddp);
+    const access = createAccess({ ddp, storage, fetch: net.fetch, changed: push });
+    const github = createGithub(net.fetch, access);
+    const reviews = createReviews({ github, store: storage, parser: createParser({ storage, fetch: fetchGithubOrJsdelivr, github }) });
     const pinning = { ddp, generateId: args.generateId };
-    const channel = createChannel({ ddp, styling: () => styling });
-    const popover = createPopover({ ddp, theme: () => styling.theme });
-    const guide = createNavigator({
-        ddp,
-        popover,
-        changed: () => panel.push(),
-        loadReview: (key, sha) => reviewAt(loaders, key, sha, quiet),
-        explain,
-        readFile: createFileReader(loaders.github),
-    });
-    const panel = createPanelFeed({ channel, guide, quota: net.quota });
-    const opener = createOpener({ ddp, channel, guide, panel, loaders, pinning });
+    const channel = createChannel({ ddp, styling: () => state.styling });
+    const popover = createPopover({ ddp, theme: () => state.styling.theme });
+    const navigator = createNavigator({ ddp, popover, changed: push, loadReview: (key, sha) => reviews.at(key, sha, quiet), readFile: createFileReader(github) });
+    const repos = createRepos({ github, access: access.view, changed: push });
+    const screens = createScreens({ channel, navigator, quota: net.quota, access: access.view, repos });
     const sweeper = createSweeper(ddp);
-    const rebuilder = createRebuilder({ ddp, guide, panel, loaders, pinning, sweeper });
-    const clearer = createClearer({ ddp, guide, panel, sweeper });
+    const opener = createOpener({ ddp, channel, navigator, screens, reviews, pinning, sweeper });
+    channel.subscribe(panelMessages({ ddp, navigator, screens, reviews, pinning, sweeper, access, forget: net.forget, repos, opener, queue: serial() }));
 
-    /** Runs a reader's action; a failure shows, in words, in the view on screen: on the toolbar's line, or under the start view's field. */
-    const safely = async (action: () => Promise<unknown>) => {
-        try {
-            await action();
-        } catch (err) {
-            console.error("[pr-blackboard]", err);
-            panel.error = explain(err);
-            panel.push();
-        }
-    };
-
-    // Opens run one at a time. A rebuild runs beside them, one at a time on its own.
-    const queue = serial();
-
-    /** The panel's controls that only move the reader on the board. */
-    const moves = { next: guide.next, previous: guide.previous, overview: guide.overview, description: guide.description, "read-all": () => guide.readAll(), close: guide.closePopover };
-
-    channel.subscribe((message) => {
-        // A rebuild's failure shows in the reading view until the reader's next action there.
-        if (panel.phase === "ready" && panel.error && message.type !== "ready") {
-            panel.error = null;
-            panel.push();
-        }
-        switch (message.type) {
-            case "ready":
-                return panel.push();
-            case "open":
-                return void queue(() => opener.openPr(message.url));
-            case "start":
-                panel.phase = "start";
-                panel.error = null;
-                panel.push();
-                return void safely(guide.closePopover);
-            case "follow":
-                return void safely(() => guide.follow(message.link));
-            case "rebuild":
-                return void rebuilder.rebuild();
-            case "clear":
-                return void safely(clearer.clear);
-            default:
-                return void safely(moves[message.type]);
-        }
-    });
-
-    /** A click on the board. On a PR Blackboard element while the start view shows (after Home, or an error), the reading view of its board comes back. */
-    const boardClick = async (ids: readonly string[], at: Point) => {
-        if (!(await guide.click(ids, at))) return;
-        // A click is the reader's next action, as a press in the panel is: the error on show goes, so a rebuild's never follows them to another board.
-        if (panel.error) {
-            panel.error = null;
-            panel.push();
-        }
-        await opener.followBoard();
-        if (panel.phase !== "start" || !guide.review()) return;
-        panel.phase = "ready";
-        panel.error = null;
-        panel.push();
+    /** On a PR Blackboard element while the start or a repository view shows, the reading view of its board comes back, its Back to that view. */
+    const boardClick = async (ids: readonly string[], at: Point): Promise<Done> => {
+        const clicked = await navigator.click(ids, at);
+        if (!clicked.ok) return clicked;
+        if (!clicked.value) return DONE;
+        // A click is the reader's next action, as a press in the panel is: a rebuild's error never follows them to another board.
+        screens.dismiss();
+        const followed = await opener.followBoard();
+        if (!followed.ok) return followed;
+        const phase = screens.phase();
+        if ((phase === "start" || phase === "repo") && navigator.review()) screens.land(screens.here());
+        return DONE;
     };
 
     /** Removed or replaced elements of the board being read: it is read again, and put away when no card is left. */
     const boardChanged = async (elements: readonly { id: string; meta?: unknown }[], replaced: boolean) => {
         if (!replaced && sweeper.isOwnRemoval(elements)) return;
-        const on = guide.board();
+        const on = navigator.board();
         if (!on) return;
         if (!replaced && !elements.some((e) => markOf(e.meta)?.pr === on.key)) return;
-        if (await guide.refresh().catch(() => false)) return;
-        guide.set(null);
-        panel.phase = "start";
-        panel.push();
+        const refreshed = await navigator.refresh();
+        if (!refreshed.ok) return refreshed;
+        if (refreshed.value) return;
+        navigator.set(null);
+        if (screens.phase() !== "reading") return screens.push();
+        screens.toParent();
+        await navigator.closePopover();
     };
 
-    let registered = false;
     const registerButton = async () => {
-        registered ||= await attempt("panel button", () => ddp.call("command:dom:create-action-button", { domElementId: ACTION_BUTTON_ID, svg: appIcon(20) }));
+        state.registered ||= await succeeds("panel button", [() => ddp.call({ type: "command:dom:create-action-button", req: { domElementId: ACTION_BUTTON_ID, svg: appIcon(20) } })]);
     };
 
     /**
      * Registers the button and every subscription the board needs, so the board works without the panel: after a
-     * reload, or for a teammate. Subscriptions need only their permission declared, which Drawdy grants at install;
-     * the button spends the dom permission, granted on install only after activation, so it is retried until it
+     * reload, or for a teammate. Subscriptions need only their permission declared, which Drawdy grants at install.
+     * The button spends the dom permission, granted on install only after activation, so it is retried until it
      * lands. Nothing here may reject `activate`, or Drawdy fails the install.
      */
     const start = async () => {
-        await attempt("subscriptions", async () => {
-            await ddp.call("subscription:dom:element-clicked", { domElementId: ACTION_BUTTON_ID });
-            await ddp.call("subscription:webview:message", { webviewDomId: channel.id });
-            await ddp.call("subscription:dom:theme-changed");
-            await ddp.call("subscription:dom:element-clicked", { domElementId: CLOSE_BUTTON });
-            await ddp.call("subscription:dom:drag", { domElementId: DRAG_HANDLE });
-        });
-        await attempt("board subscriptions", async () => {
-            await ddp.call("subscription:scene:click", {});
-            await ddp.call("subscription:scene:elements-removed", { properties: ["meta"] });
-            await ddp.call("subscription:scene:elements-replaced", { properties: ["meta"] });
-            await ddp.call("subscription:keyboard:control-keys");
-        });
+        await succeeds("subscriptions", [
+            () => ddp.call({ type: "subscription:dom:element-clicked", req: { domElementId: ACTION_BUTTON_ID } }),
+            () => ddp.call({ type: "subscription:webview:message", req: { webviewDomId: channel.id } }),
+            () => ddp.call({ type: "subscription:dom:theme-changed" }),
+            () => ddp.call({ type: "subscription:dom:element-clicked", req: { domElementId: CLOSE_BUTTON } }),
+            () => ddp.call({ type: "subscription:dom:drag", req: { domElementId: DRAG_HANDLE } }),
+        ]);
+        await succeeds("board subscriptions", [
+            () => ddp.call({ type: "subscription:scene:click", req: {} }),
+            () => ddp.call({ type: "subscription:scene:elements-removed", req: { properties: ["meta"] } }),
+            () => ddp.call({ type: "subscription:scene:elements-replaced", req: { properties: ["meta"] } }),
+            () => ddp.call({ type: "subscription:keyboard:control-keys" }),
+        ]);
         await registerButton();
-        if (registered) return;
-        REGISTER_RETRIES_MS.forEach((delay) =>
-            setTimeout(() => {
-                if (!registered) void registerButton();
-            }, delay)
-        );
+        const retry = () => {
+            if (!state.registered) void registerButton();
+        };
+        if (!state.registered) REGISTER_RETRIES_MS.forEach((ms) => setTimeout(retry, ms));
     };
 
     // Long actions are not awaited here, so events keep flowing while they run. Events come from this reader's own gestures only.
-    const handle = async (event: DriverSubscriptionEvent) => {
-        switch (event.type) {
-            case "subscription:dom:theme-changed":
-                styling = event.body.styling;
-                popover.retheme();
-                return channel.pushTheme();
-            case "subscription:dom:element-clicked":
-                if (event.body.domElementId === ACTION_BUTTON_ID) return void safely(opener.openPanel);
-                if (event.body.domElementId === CLOSE_BUTTON) return void safely(guide.closePopover);
-                return;
-            case "subscription:webview:message":
-                if (event.body.webviewDomId === channel.id) channel.receive(event.body.message);
-                return;
-            case "subscription:scene:click":
-                return void safely(() => boardClick(event.body.drawdyElementIds, event.body.cursor.canvasSpace));
-            // Read all pans and zooms with the board; these subscriptions live only while it is open.
-            case "subscription:camera:moved-rapid":
-                return popover.follow(event.body);
-            case "subscription:dom:screen-resized":
-                return popover.resize(event.body);
-            case "subscription:dom:drag":
-                return popover.drag(event.body);
-            case "subscription:keyboard:control-keys":
-                if (event.body.key === "escape") void guide.closePopover();
-                return;
-            case "subscription:scene:elements-removed":
-                return void safely(() => boardChanged(event.body.drawdyElements, false));
-            case "subscription:scene:elements-replaced":
-                return void safely(() => boardChanged(event.body.drawdyElements, true));
-            default:
-                return;
-        }
+    const EVENTS: EventHandlers = {
+        "subscription:dom:theme-changed": (event) => {
+            state.styling = event.body.styling;
+            popover.retheme();
+            channel.pushTheme();
+        },
+        "subscription:dom:element-clicked": (event) => {
+            if (event.body.domElementId === ACTION_BUTTON_ID) return void screens.safely(opener.openPanel);
+            if (event.body.domElementId === CLOSE_BUTTON) return void screens.safely(navigator.closePopover);
+        },
+        "subscription:webview:message": (event) => {
+            if (event.body.webviewDomId === channel.id) channel.receive(event.body.message);
+        },
+        "subscription:scene:click": (event) => void screens.safely(() => boardClick(event.body.drawdyElementIds, event.body.cursor.canvasSpace)),
+        // Read all pans and zooms with the board; these subscriptions live only while it is open.
+        "subscription:camera:moved-rapid": (event) => popover.follow(event.body),
+        "subscription:dom:screen-resized": (event) => popover.resize(event.body),
+        "subscription:dom:drag": (event) => popover.drag(event.body),
+        "subscription:keyboard:control-keys": (event) => {
+            if (event.body.key === "escape") void screens.safely(navigator.closePopover);
+        },
+        "subscription:scene:elements-removed": (event) => void screens.safely(() => boardChanged(event.body.drawdyElements, false)),
+        "subscription:scene:elements-replaced": (event) => void screens.safely(() => boardChanged(event.body.drawdyElements, true)),
     };
 
-    return { start, handle };
+    const dispatch = <T extends keyof Events>(type: T, event: Events[T]): void => (own(EVENTS, type) ?? noop)(event);
+
+    return { start, handle: async (event) => dispatch(event.type, event) };
 };

@@ -1,0 +1,139 @@
+/**
+ * The board elements for a review, each marked in its `meta` so PR Blackboard finds it again: after a reload, on a
+ * teammate's screen, or on a click.
+ */
+
+import type { DomElementSchema, DrawdyElementSchema } from "@drawdy/driver-protocol";
+import { cardHtml, foldsOf, fullFileRow, prCardHtml, type CardModel } from "../../lib/board/card.ts";
+import * as z from "../../vendor/zod.ts";
+import type { BoardPlan, PlannedString } from "../../lib/board/layout.ts";
+import type { Rect } from "../../lib/core/geometry.ts";
+import { getOrThrow } from "../../lib/core/maps.ts";
+import { LINK_KINDS, type Review } from "../../lib/board/review.ts";
+import { prKey } from "../../lib/github/pr-ref.ts";
+
+const MARK = "prBlackboard";
+
+/** The PR as `owner/repo#123`, at its head commit. */
+const STAMP = { pr: z.string(), sha: z.string() };
+
+/** What `part` an element is, and what it needs to be found again. Boards shared from older versions lack the optional fields. */
+const boardMark = z.discriminatedUnion("part", [
+    /** A card by pin id: the PR's (`pr`), or a code card (`pin`). */
+    z.object({
+        ...STAMP,
+        part: z.enum(["pr", "pin"]),
+        pin: z.string(),
+        name: z.optional(z.string()),
+        /** Its size when made: a resized card scales, it does not reflow. */
+        width: z.optional(z.number()),
+        height: z.optional(z.number()),
+        /** On a code card: its fold rows, `[top, line]`, so a click on one opens Read all without the review. */
+        folds: z.optional(z.array(z.tuple([z.number(), z.number()]))),
+        /** On a code card: the top of its `View full file` row, when it has one. */
+        full: z.optional(z.number()),
+    }),
+    /** A string, by its link's id: the link's kind, both cards, and its colour as pinned (an index into `STRING_COLOURS`), so the panel names the link in it. */
+    z.object({ ...STAMP, part: z.literal("link"), link: z.string(), kind: z.enum(LINK_KINDS), from: z.string(), to: z.string(), colour: z.optional(z.number()) }),
+    /** A string's label, by its link's id, and the card the string leaves. */
+    z.object({ ...STAMP, part: z.literal("label"), link: z.string(), pin: z.optional(z.string()) }),
+]);
+
+export type BoardMark = z.Infer<typeof boardMark>;
+
+export type CardMark = Extract<BoardMark, { part: "pr" | "pin" }>;
+
+export const isCardMark = (mark: BoardMark): mark is CardMark => mark.part === "pr" || mark.part === "pin";
+
+/** PR Blackboard's mark on an element, under `MARK` in its meta. Most elements have none, so it is parsed only when there. */
+export const markOf = (meta: unknown): BoardMark | null =>
+    typeof meta === "object" && meta !== null && MARK in meta ? (boardMark.safeParse(meta[MARK]).data ?? null) : null;
+
+const stampOf = (review: Pick<Review, "pr">) => ({ pr: prKey(review.pr.ref), sha: review.pr.headSha });
+
+const clickRows = (card: CardModel): Pick<CardMark, "folds" | "full"> => {
+    const full = fullFileRow(card);
+    return { folds: foldsOf(card), ...(full !== null ? { full } : {}) };
+};
+
+/** A component holding a page of HTML, framed like a card; a dashed frame is drawn by the page itself. */
+const componentSchema = (html: string, width: number, height: number, framed: boolean): DomElementSchema => ({
+    type: "box",
+    styles: {
+        width: [width, "px"],
+        height: [height, "px"],
+        borderRadius: [12, "px"],
+        overflow: "hidden",
+        borderWidth: [framed ? 1 : 0, "px"],
+        borderType: "solid",
+        borderColor: "rgba(127, 127, 127, 0.35)",
+    },
+    children: [{ type: "iframe", child: { srcDoc: html }, styles: { width: [100, "%"], height: [100, "%"], borderWidth: [0, "px"] } }],
+});
+
+const point = (p: { x: number; y: number }): [number, number] => [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10];
+
+/**
+ * The board's elements, cards first, then each string with its label: one `add-drawdy-elements` call, one undo step.
+ * Nothing is grouped, so a click selects one card. Each card's mark holds what a click needs, and each string's its
+ * kind, both cards and colour, so the board works without the review. A drag moves only a string's ends.
+ */
+export const reviewElements = (review: Review, plan: BoardPlan, newId: () => string): DrawdyElementSchema[] => {
+    const pinIds = new Map([...plan.pins.keys()].map((id) => [id, newId()]));
+    const linkIds = new Map(plan.strings.map((s) => [s.link, newId()]));
+
+    const pins = new Map(review.pins.map((p) => [p.id, p]));
+
+    const card = ([id, rect]: [string, Rect]): DrawdyElementSchema => {
+        const pin = getOrThrow(pins, id);
+        const pr = id === "pr";
+        const html = pr ? prCardHtml(review) : cardHtml(getOrThrow(plan.cards, id), pin);
+        return {
+            type: "component",
+            drawdyElementId: getOrThrow(pinIds, id),
+            ...rect,
+            schema: componentSchema(html, rect.width, rect.height, pin.kind !== "context"),
+            meta: {
+                [MARK]: {
+                    ...stampOf(review),
+                    part: pr ? "pr" : "pin",
+                    pin: id,
+                    name: pin.name,
+                    width: rect.width,
+                    height: rect.height,
+                    ...(pr ? {} : clickRows(getOrThrow(plan.cards, id))),
+                } satisfies BoardMark,
+            },
+        };
+    };
+
+    const arrow = (s: PlannedString): DrawdyElementSchema => ({
+        type: "arrow",
+        drawdyElementId: getOrThrow(linkIds, s.link),
+        color: s.style.color,
+        strokeWidth: s.style.width,
+        strokeDash: s.style.dash,
+        bend: s.bend.map(point),
+        startBinding: { drawdyElementId: getOrThrow(pinIds, s.from.pin), anchorX: s.from.anchorX, anchorY: s.from.anchorY },
+        endBinding: { drawdyElementId: getOrThrow(pinIds, s.to.pin), anchorX: s.to.anchorX, anchorY: s.to.anchorY },
+        meta: { [MARK]: { ...stampOf(review), part: "link", link: s.link, kind: s.kind, from: s.from.pin, to: s.to.pin, colour: s.colour } satisfies BoardMark },
+    });
+
+    const label = (s: PlannedString): DrawdyElementSchema[] =>
+        s.label
+            ? [
+                  {
+                      type: "text",
+                      drawdyElementId: newId(),
+                      x: s.label.x,
+                      y: s.label.y,
+                      text: s.label.text,
+                      fontSize: s.label.fontSize,
+                      color: s.style.color,
+                      meta: { [MARK]: { ...stampOf(review), part: "label", link: s.link, pin: s.from.pin } satisfies BoardMark },
+                  },
+              ]
+            : [];
+
+    return [...[...plan.pins].map(card), ...plan.strings.flatMap((s) => [arrow(s), ...label(s)])];
+};

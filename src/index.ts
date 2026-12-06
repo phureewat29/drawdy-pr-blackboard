@@ -1,13 +1,14 @@
 import type { DriverModule } from "@drawdy/driver-protocol";
 import { createRuntime, type Runtime } from "./driver/runtime.ts";
 
-let runtime: Runtime | null = null;
+/** The runtime, once Drawdy has activated the driver: events before that are dropped. */
+const driver: { runtime: Runtime | null } = { runtime: null };
 
 export const activate: DriverModule["activate"] = async (args) => {
-    runtime = createRuntime(args);
-    await runtime.start();
+    driver.runtime = createRuntime(args);
+    await driver.runtime.start();
 };
 
 export const onEvent: DriverModule["onEvent"] = async (event) => {
-    await runtime?.handle(event);
+    await driver.runtime?.handle(event);
 };
