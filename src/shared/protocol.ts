@@ -1,95 +1,182 @@
-/**
- * Messages between the driver (Drawdy's shared host worker) and PR Blackboard's panel webview. The driver owns all
- * state and sends the panel a whole view each time it changes; the panel sends back what the reader asked for, which
- * the driver checks with `webviewToDriver` before acting on it.
- */
+/** The driver owns all state and sends the panel a whole view on every change, never a patch. */
 
-import * as g from "../lib/guard.ts";
-import type { PrState } from "../lib/github.ts";
-import type { Segment } from "../lib/markdown.ts";
+import type { PrState } from "../lib/github/github.ts";
+import type { Segment } from "../lib/render/segments.ts";
 
-/** How far a loading step, or a row under one, has got. */
-export type StepState = "todo" | "active" | "done" | "warning" | "failed";
+export type StageState = "todo" | "active" | "done" | "warning" | "failed";
 
-/** A row under a loading step: one language's parser (`Rust`), or a changed file by its path (`file`). */
-export type StepRow = { label: string; state: StepState; file?: true };
+/** A language's parser (`Rust`), or with `file`, a changed file's path. */
+export type StageRow = { label: string; state: StageState; file?: true };
+
+/** `note` is muted after the label (`23 GitHub requests`); `meta`, a count while it runs (`12 / 40`) or its time (`1.2 s`); at most 10 `rows`, then `more`. */
+export type LoadStage = { key: string; label: string; note?: string; state: StageState; meta?: string; rows?: StageRow[]; more?: number };
 
 /**
- * A loading step, as a CI job lists it: its words and a muted note after them (`23 GitHub requests`), how far it is,
- * and at its right a count while it runs (`12 / 40`) or the time it took (`1.2 s`). While it runs it lists its
- * rows: at most 10, then how many more there are.
+ * What the board can't show, or why an open failed. `fix` says what would fix a failure: the token view before Try
+ * again (`token`), instead of it (`token-only`) or after it (`retry-or-token`), or Drawdy's permission (`permission`).
  */
-export type LoadStep = { key: string; label: string; note?: string; state: StepState; meta?: string; rows?: StepRow[]; more?: number };
+export type Annotation = { title: string; detail: string; fix?: "token" | "token-only" | "retry-or-token" | "permission"; offline?: true };
 
-/** A note on a PR, as a CI annotation: a warning says what the board can't show; a failure, why an open failed. */
-export type Annotation = { level: "warning" | "failure"; title: string; detail: string };
+/**
+ * The token's state, never the token. `saved`: GitHub takes it; `refused`: GitHub turned it down; `signed-out`: the
+ * reader must sign in to Drawdy, which keeps it; `denied`: the reader turned down Drawdy's key store.
+ */
+export type AccessView = {
+    state: "none" | "saved" | "refused" | "signed-out" | "denied";
+    login: string | null;
+    /** `loading` reads the key store; `checking` asks GitHub about a pasted token. */
+    busy: "loading" | "checking" | "removing" | null;
+    /** Why a check, saving or removing failed; `permission`: Drawdy's key store is off for PR Blackboard, and the panel says where to turn it on. */
+    error: { text: string; fix?: "permission" } | null;
+};
 
-/** One kind of the current card's links, `called by`, and the cards it names, each with its string's colour, null when it has no string. */
-export type LinkKindRow = { word: string; chips: { link: string; name: string; colour: number | null }[] };
+/** `word` is the kind (`called by`); a chip's `colour` is its string's, null when the link has none. */
+type LinkKindRow = { word: string; chips: { link: string; name: string; colour: number | null }[] };
 
 export type CodeCard = {
+    kind: "code";
     pin: string;
     name: string;
-    /** The card's chip, as on the board: changed code has none. */
+    /** Changed code has none. */
     status: "NEW" | "UNCHANGED" | "TESTS" | null;
     /** `src/hono-base.ts · 411–471`. */
     where: string;
     links: LinkKindRow[];
-    /** Whether Read all shows more: the card ends in a row that says `Read all` on the board. */
     canReadAll: boolean;
 };
 
-/** The PR card: who opened it and how big it is, what the board can't show, and the whole description as HTML. */
-export type PrCardView = { pin: "pr"; about: string[]; warnings: Annotation[]; description: string | null };
+/** `description` is the whole description as HTML, null when the PR has none. */
+export type PrCardView = { kind: "pr"; description: string | null };
 
 export type CurrentCard = CodeCard | PrCardView;
 
-export type PanelView = {
-    phase: "start" | "loading" | "ready";
-    loading: LoadStep[];
-    /** The loading view's warnings so far, and why the open failed when it did. */
-    annotations: Annotation[];
-    /** Why the last action failed, in words: under the field, or on the toolbar's line. */
-    error: string | null;
-    /** The PR being read or loaded: its `owner/repo#number` and its project's tag colour, if it has one. */
-    tag: { label: string; colour: string | null } | null;
-    /** The PR being read: its title split on backticks, and its lines added and deleted as GitHub counts them. */
-    pr: { title: Segment[]; state: PrState; additions: number; deletions: number } | null;
-    /** How many steps the board has: the overview, the description, then its code cards; never unchanged context. */
-    total: number;
-    /** How many cards the board being read has on the canvas, the PR card and context included: what Clear removes. */
-    cards: number;
-    /** The reader's step: 0 the overview, 1 the description, then the code; -1 for none yet or an unchanged card. */
-    current: number;
-    hasPrevious: boolean;
-    hasNext: boolean;
-    card: CurrentCard | null;
-    /** What rebuilding the board costs, when more than the usual 2 GitHub requests: the panel asks first. */
-    rebuildCost: { files: number; requests: number } | null;
-    /** The step a rebuild has reached, in the loading view's words, while one runs. */
-    rebuilding: string | null;
+type Failed = { status: "failed"; failure: Annotation };
+
+/** `more`: null when GitHub has nothing left, else whether the next page is loading. */
+export type Page<Row> = { rows: Row[]; total: number; more: "idle" | "loading" | null };
+
+/** `open` counts its open PRs: null when the token can't read PRs. */
+export type RepoRow = { owner: string; name: string; private: boolean; open: number | null };
+
+/** By most recent push. `notice`: why the counts are missing. */
+export type RepoList = { status: "loading" } | Failed | ({ status: "ready"; notice: Annotation | null } & Page<RepoRow>);
+
+/** `when` is ready to show: `opened 2 days ago`, `merged 3 hours ago`, `closed Nov 30`. */
+export type PrRow = { number: number; title: Segment[]; author: string; state: PrState; when: string };
+
+/** Open by opened time, then closed and merged by closed time, each newest first. */
+export type PrList = { status: "loading" } | Failed | { status: "ready"; open: Page<PrRow>; closed: Page<PrRow> };
+
+/**
+ * `on` says where it shows. `field`: under the field, for what the reader typed or pasted. `list`: over a list whose
+ * read or next page failed, its rows kept. `action`: on the strip under the header, or over the list on the start and
+ * repository views. `notice`, Drawdy refused a command: where `action` shows, amber. `fix`: the token view, the strip's
+ * Try again for a failed rebuild, or Drawdy's permission, whose menu path the panel adds to `text`.
+ */
+export type PanelError = { text: string; on: "field" | "list" | "action" | "notice"; fix?: "token" | "rebuild" | "permission"; offline?: true };
+
+export type Example = { url: string; shortRef: string; title: Segment[]; colour: string };
+
+/** `low`: few enough left to warn about; `ofToken`: the token's hourly requests, not the network's; `resets` (`3:40 PM`) only while low. */
+export type Requests = { left: number; limit: number; low: boolean; ofToken: boolean; resets: string | null };
+
+/** `files`, `additions` and `deletions` as GitHub counts them. */
+export type PrBlock = { title: Segment[]; state: PrState; additions: number; deletions: number; author: string; files: number };
+
+/** Where Back and Clear go from a PR: the repository it was opened from, else the start view. */
+export type Parent = { to: "start" } | { to: "repo"; owner: string; name: string };
+
+export type RepoPage = { owner: string; name: string; private: boolean; prs: PrList };
+
+type Every = {
+    /** Why the reader's last action failed, until their next action. */
+    error: PanelError | null;
+    access: AccessView;
 };
+
+export type StartView = Every & {
+    phase: "start";
+    requests: Requests | null;
+    /** Null until a token can be used: the examples show instead. */
+    repos: RepoList | null;
+};
+
+export type RepoView = Every & { phase: "repo"; repo: RepoPage };
+
+export type TokenView = Every & {
+    phase: "token";
+    requests: Requests | null;
+    /** The PR whose failed open led here: it opens again once a token is saved. */
+    resume: string | null;
+    /** How many repositories the token sees, once they are listed. */
+    repositories: number | null;
+};
+
+type OpenPr = {
+    /** `owner/repo#number`. */
+    shortRef: string;
+    /** In a private repository: its board holds code not everyone may read. */
+    private: boolean;
+    warnings: Annotation[];
+    parent: Parent;
+};
+
+export type LoadingView = Every &
+    OpenPr & {
+        phase: "loading";
+        /** Null until GitHub has answered. */
+        pr: PrBlock | null;
+        loading: LoadStage[];
+        failure: Annotation | null;
+    };
+
+export type ReadingView = Every &
+    OpenPr & {
+        phase: "reading";
+        pr: PrBlock;
+        /** Steps: the overview, the description, then the code cards; never unchanged context. */
+        total: number;
+        /** Every card on the canvas, the PR card and context included: what Clear removes. */
+        cards: number;
+        /** 0 the overview, 1 the description, then the code; null before the first step or at an unchanged card. */
+        current: number | null;
+        hasPrevious: boolean;
+        hasNext: boolean;
+        card: CurrentCard | null;
+        /** Set only past the usual 2 GitHub requests: the panel asks first. */
+        rebuildCost: { files: number; requests: number; limit: number } | null;
+        /** The step a running rebuild has reached, in the loading view's words. */
+        rebuilding: string | null;
+    };
+
+export type PanelView = StartView | RepoView | TokenView | LoadingView | ReadingView;
 
 export type DriverToWebview = { type: "theme"; css: string } | { type: "view"; view: PanelView };
 
-export const webviewToDriver = g.union(
-    g.object({ type: g.literal("ready") }),
-    g.object({ type: g.literal("open"), url: g.string }),
-    /** Home: back to the start view. The board stays, and a click on one of its cards reads it again. */
-    g.object({ type: g.literal("start") }),
-    g.object({ type: g.literal("next") }),
-    g.object({ type: g.literal("previous") }),
-    g.object({ type: g.literal("overview") }),
-    /** The PR card current, and the camera on it. */
-    g.object({ type: g.literal("description") }),
-    /** Follow one of the current card's links to its far card. */
-    g.object({ type: g.literal("follow"), link: g.string }),
-    g.object({ type: g.literal("read-all") }),
-    /** Build the board again from GitHub, in the old one's place. */
-    g.object({ type: g.literal("rebuild") }),
-    /** Take the board's cards, lines and labels off the canvas, then back to the start view. */
-    g.object({ type: g.literal("clear") }),
-    /** Close Read all: Esc while the panel has focus. */
-    g.object({ type: g.literal("close") })
-);
-export type WebviewToDriver = g.Infer<typeof webviewToDriver>;
+/** What the panel sends: `driver/panel/channel.ts` checks each message against this before it acts on it. */
+export type WebviewToDriver =
+    | { type: "ready" }
+    | { type: "open"; url: string }
+    /** From a row, or typed by the reader: `owner/name` or a repository link. */
+    | { type: "repo"; owner: string; name: string }
+    | { type: "more"; list: "repos" | "open" | "closed" }
+    /** Reads the key store again when the token can't be used, else the list on screen. */
+    | { type: "reload" }
+    | { type: "next" }
+    | { type: "previous" }
+    | { type: "overview" }
+    /** Also flies the camera to the PR card. */
+    | { type: "description" }
+    | { type: "follow"; link: string }
+    | { type: "read-all" }
+    /** In the old board's place. */
+    | { type: "rebuild" }
+    /** Takes the board off the canvas, then goes where Back goes. */
+    | { type: "clear" }
+    /** Closes Read all: Esc in the panel. */
+    | { type: "close" }
+    | { type: "token" }
+    /** While loading, cancels the open first, pinning nothing. The board stays. */
+    | { type: "back" }
+    | { type: "save-token"; token: string }
+    | { type: "remove-token" };

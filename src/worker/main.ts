@@ -1,5 +1,7 @@
 /** The parser worker's script: `npm run worker` bundles this and what it imports into `script.ts`. */
 
-import { serve, type WorkerScope } from "./serve.ts";
+import type { ToWorker } from "./protocol.ts";
+import { serve } from "./serve.ts";
 
-serve(self as unknown as WorkerScope);
+const receive = serve((message) => postMessage(message));
+onmessage = (event: MessageEvent<ToWorker>) => receive(event.data);

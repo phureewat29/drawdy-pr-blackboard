@@ -1,186 +1,126 @@
 /**
- * The parser worker: reads, parses and links a PR into its review and its board's plan, off Drawdy's driver worker,
- * which every extension shares. The driver sends the PR and its file list. The worker makes no request: it asks the
- * driver for each file it reads, and for the parser's files, which only the driver can keep and check
- * (`driver/grammars.ts`).
- *
- * `serve` takes the worker's global scope, or a stand-in for it: the tests and the score gate run this module as it
- * is on their own thread (`test/parser.ts`).
+ * The parser worker: reads, parses and links a PR into its review and its board's plan. It makes no request: it asks
+ * the driver for each file it reads and for the parser's files, which only the driver can keep and check.
  */
 
-import type { PrFile, PrInfo } from "../lib/github.ts";
-import { grammarOf } from "../lib/language.ts";
-import type { BoardPlan } from "../lib/layout.ts";
-import { linkerOfGrammar, parseFile, readingOf } from "../lib/linking.ts";
-import { analyse, compact, type Review } from "../lib/model.ts";
-import { changedSources, READ, type Parse, type Read } from "../lib/sources.ts";
-import { createSyntax, type Syntax } from "../lib/syntax.ts";
+import type { PrFile, PrInfo } from "../lib/github/github.ts";
+import { grammarOf } from "../lib/registry/language.ts";
+import { linkerOfGrammar, parseFile, parseInputOf } from "../lib/pipeline/linking.ts";
+import { analyse } from "../lib/pipeline/analyse.ts";
+import { startOnce, startOncePerKey } from "../lib/core/promises.ts";
+import { compact } from "../lib/board/review.ts";
+import { err, ok, resultOf } from "../lib/core/result.ts";
+import { changedSources, usable, type Parse, type ParserUnavailable, type Read } from "../lib/pipeline/sources.ts";
+import { createSyntax, type Syntax } from "../lib/engine/syntax.ts";
+import { messageOf } from "../lib/core/text.ts";
+import { getOrThrow } from "../lib/core/maps.ts";
+import { attempt, isNotNil, range, takeWhile, uniq } from "../vendor/es-toolkit.ts";
+import type { FromWorker, ParserFile, ReadOutcome, ToWorker } from "./protocol.ts";
 
-/** A file the parser needs: the tree-sitter runtime (`runtime`), or a grammar, by its name (`langs/pack.ts`). */
-export type ParserFile = string;
+/** A changed file's read that ends its part: not found, or too long to parse; null when its parse goes on. */
+const endOf = (text: string | null): ReadOutcome | null => {
+    if (text === null) return "missing";
+    return usable(text) ? null : "long";
+};
 
-export type ToWorker =
-    | { type: "analyse"; id: number; pr: PrInfo; files: PrFile[] }
-    /** The bytes of a file asked for, checked; null when the driver couldn't have them. */
-    | { type: "file"; ask: number; bytes: Uint8Array | null }
-    /** The text of a file asked for, as `Github.raw` reads it: null when it can't be read; `failed` when the read threw. */
-    | { type: "raw"; ask: number; text: string | null; failed?: true };
+/** The changed files, by reading order, whose outcome can be told after the first `told`: those settled, up to the first still reading. */
+const tellable = (outcomes: ReadonlyMap<number, ReadOutcome>, told: number, count: number): number[] => takeWhile(range(told, count), (i) => outcomes.has(i));
 
-/** The driver's answer to an ask, by the ask's number. */
 type Answer = Exclude<ToWorker, { type: "analyse" }>;
 
-export type FromWorker =
-    /** The grammars the changed files need, so the driver loads them beside the reads. */
-    | { type: "load"; id: number; grammars: string[] }
-    | { type: "file"; ask: number; name: ParserFile }
-    /** A file at a commit, which the driver reads from raw.githubusercontent.com. */
-    | { type: "raw"; ask: number; repo: string; sha: string; path: string }
-    /** The changed files read whole, in reading order, and how many more the read limits leave unread. */
-    | { type: "reading"; id: number; paths: string[]; left: number }
-    /** A changed file read and parsed, too long to use, or not found at the head commit: in the order they are read. */
-    | { type: "read"; id: number; path: string; state: "done" | "long" | "missing" }
-    /** How many other files have been read so far: configs, imports and package markers, which the links come from. */
-    | { type: "followed"; id: number; files: number }
-    /** The review as the driver keeps it (`compact`), and its board's plan. */
-    | { type: "done"; id: number; review: Review; plan: BoardPlan }
-    /** `parser`: the parser itself couldn't start or load a grammar, rather than a PR it couldn't read. */
-    | { type: "failed"; id: number; message: string; parser: boolean };
+const UNAVAILABLE: ParserUnavailable = { kind: "parser-unavailable" };
 
-/** What the worker uses of its global scope. */
-export type WorkerScope = {
-    postMessage: (message: FromWorker) => void;
-    onmessage: ((event: { data: ToWorker }) => void) | null;
-};
-
-/** Slices of a file list within every read limit. */
-const SLICE = Math.min(READ.code, READ.tests);
-
-/**
- * How many changed files the read tier would read whole but for its limits (`READ`). `changedSources` keeps every
- * file of a list within them, so the list cut into slices of 40 gives each slice's whole.
- */
-export const unreadCount = (files: readonly PrFile[]): number => {
-    let all = 0;
-    for (let i = 0; i < files.length; i += SLICE) all += changedSources(files.slice(i, i + SLICE)).length;
-    return all - changedSources(files).length;
-};
-
-/** The cause of an error from loading the parser itself. */
-const PARSER = "parser";
-
-const parserError = (err: unknown): Error => {
-    if (err instanceof Error && err.cause === PARSER) return err;
-    console.error("[pr-blackboard] the parser won't run", err);
-    return new Error(err instanceof Error ? err.message : String(err), { cause: PARSER });
+/** Tree-sitter refusing the runtime or a grammar, said here; when the driver had no file, it says why itself. */
+const said = (thrown: unknown): Promise<never> => {
+    console.error("[pr-blackboard] the parser won't run", thrown);
+    return Promise.reject(thrown);
 };
 
 /** `start` starts tree-sitter from the runtime's bytes; the tests stand in a failing one. */
-export const serve = (scope: WorkerScope, start: (runtime: Uint8Array) => Promise<Syntax> = createSyntax): void => {
-    // The driver answers each ask by its number: a parser file, asked once per load, or a file the PR reads.
-    let asks = 0;
-    const answers = new Map<number, (answer: Answer) => void>();
+export const serve = (post: (message: FromWorker) => void, start: (runtime: Uint8Array) => Promise<Syntax> = (runtime) => createSyntax(runtime, grammarOf)): ((message: ToWorker) => void) => {
+    const asks = { made: 0, waiting: new Map<number, (answer: Answer) => void>() };
     const fileOf = (name: ParserFile): Promise<Uint8Array> =>
         new Promise((resolve, reject) => {
-            const ask = asks++;
-            answers.set(ask, (answer) => (answer.type === "file" && answer.bytes ? resolve(answer.bytes) : reject(new Error(`No ${name} file`, { cause: PARSER }))));
-            scope.postMessage({ type: "file", ask, name });
+            const ask = asks.made++;
+            asks.waiting.set(ask, (answer) => (answer.type === "file" && answer.bytes ? resolve(answer.bytes) : reject(new Error(`No ${name} file`))));
+            post({ type: "file", ask, name });
         });
-    const raw = (repo: string, sha: string, path: string): Promise<string | null> =>
+    const raw = (id: number, pr: PrInfo, path: string): Promise<string | null> =>
         new Promise((resolve, reject) => {
-            const ask = asks++;
-            answers.set(ask, (answer) => (answer.type === "raw" && !answer.failed ? resolve(answer.text) : reject(new Error(`Couldn't read ${path}`))));
-            scope.postMessage({ type: "raw", ask, repo, sha, path });
+            const ask = asks.made++;
+            asks.waiting.set(ask, (answer) => (answer.type === "raw" && !answer.failed ? resolve(answer.text) : reject(new Error(`Couldn't read ${path}`))));
+            post({ type: "raw", id, ask, fullName: pr.headRepo, sha: pr.headSha, path, private: pr.private });
         });
 
-    // What this worker has loaded: the runtime started, and each grammar added. A failure is forgotten, so the next open tries again.
-    let syntax: Promise<Syntax> | null = null;
-    const added = new Map<string, Promise<void>>();
+    // A load that rejects is forgotten, so the next open tries again.
+    const syntax = startOnce(() => fileOf("runtime").then((bytes) => start(bytes).catch(said)));
+    const added = startOncePerKey((grammar: string, s: Syntax) => fileOf(grammar).then((bytes) => s.add(grammar, bytes, linkerOfGrammar(grammar)).catch(said)));
     const load = async (grammar: string): Promise<Syntax> => {
-        try {
-            if (!syntax) {
-                syntax = fileOf("runtime").then(start);
-                syntax.catch(() => (syntax = null));
-            }
-            const s = await syntax;
-            let hit = added.get(grammar);
-            if (!hit) {
-                hit = fileOf(grammar).then((bytes) => s.add(grammar, bytes, linkerOfGrammar(grammar)));
-                hit.catch(() => added.delete(grammar));
-                added.set(grammar, hit);
-            }
-            await hit;
-            return s;
-        } catch (err) {
-            throw parserError(err);
-        }
+        const s = await syntax();
+        await added(grammar, s);
+        return s;
     };
 
     const parse: Parse = async (path, text) => {
-        const grammar = readingOf(path, text)?.grammar;
-        if (!grammar) return null;
-        const s = await load(grammar);
-        try {
-            return parseFile(s, path, text);
-        } catch (err) {
-            // One file the parser can't read falls back to the line patterns.
-            console.warn(`[pr-blackboard] couldn't parse ${path}`, err);
-            return null;
-        }
+        const grammar = parseInputOf(path, text)?.grammar;
+        if (!grammar) return ok(null);
+        const loaded = await resultOf(() => load(grammar));
+        if (!loaded.ok) return err(UNAVAILABLE);
+        const [failed, facts] = attempt(() => parseFile(loaded.value, path, text));
+        // One file the parser can't read falls back to the line patterns.
+        if (failed) console.warn(`[pr-blackboard] couldn't parse ${path}`, failed);
+        return ok(facts ?? null);
     };
 
-    /** `read` and `parse` for one PR, telling the driver as each changed file is read and parsed, in reading order, and how many other files have been read. */
+    /** Tells the driver as each changed file is read and parsed, in reading order, and how many other files have been read. */
     const reporting = (id: number, changed: readonly string[], read: Read): { read: Read; parse: Parse } => {
         const order = new Map(changed.map((path, i) => [path, i]));
-        const outcomes: ("done" | "long" | "missing" | undefined)[] = [];
-        let told = 0;
-        let others = 0;
-        const settle = (path: string, state: "done" | "long" | "missing") => {
+        const progress = { outcomes: new Map<number, ReadOutcome>(), told: 0, others: 0 };
+        const settle = (path: string, state: ReadOutcome) => {
             const i = order.get(path);
-            if (i === undefined || outcomes[i]) return;
-            outcomes[i] = state;
-            for (; told < changed.length && outcomes[told]; told++) scope.postMessage({ type: "read", id, path: changed[told], state: outcomes[told]! });
+            if (i === undefined || progress.outcomes.has(i)) return;
+            progress.outcomes.set(i, state);
+            const now = tellable(progress.outcomes, progress.told, changed.length);
+            now.forEach((k) => post({ type: "read", id, path: changed[k], state: getOrThrow(progress.outcomes, k) }));
+            progress.told += now.length;
         };
         return {
             read: async (path) => {
                 const text = await read(path);
-                if (!order.has(path)) {
-                    if (text !== null) scope.postMessage({ type: "followed", id, files: ++others });
-                } else if (text === null) settle(path, "missing");
-                else if (text.length > READ.chars) settle(path, "long");
+                const ended = endOf(text);
+                if (order.has(path) && ended) settle(path, ended);
+                if (!order.has(path) && text !== null) post({ type: "followed", id, files: ++progress.others });
                 return text;
             },
             parse: async (path, text) => {
-                const facts = await parse(path, text);
-                settle(path, "done");
-                return facts;
+                const parsed = await parse(path, text);
+                if (parsed.ok) settle(path, "done");
+                return parsed;
             },
         };
     };
 
     const run = async ({ id, pr, files }: { id: number; pr: PrInfo; files: PrFile[] }) => {
-        try {
-            const changed = changedSources(files);
-            const grammars = [...new Set(changed.map((f) => grammarOf(f.path)).filter((x): x is string => x !== null))];
-            scope.postMessage({ type: "load", id, grammars });
-            scope.postMessage({ type: "reading", id, paths: changed.map((f) => f.path), left: unreadCount(files) });
-            const reads = reporting(
-                id,
-                changed.map((f) => f.path),
-                (path) => raw(pr.headRepo, pr.headSha, path)
-            );
-            const { review, plan } = await analyse(pr, files, reads.read, reads.parse);
-            scope.postMessage({ type: "done", id, review: compact(review), plan });
-        } catch (err) {
-            scope.postMessage({ type: "failed", id, message: err instanceof Error ? err.message : String(err), parser: err instanceof Error && err.cause === PARSER });
-        }
+        const { read, left } = changedSources(files);
+        const changed = read.map((f) => f.path);
+        post({ type: "load", id, grammars: uniq(changed.map(grammarOf).filter(isNotNil)) });
+        post({ type: "chosen", id, paths: changed, left });
+        const reads = reporting(id, changed, (path) => raw(id, pr, path));
+        const built = await analyse(pr, files, reads.read, reads.parse);
+        if (!built.ok) return post({ type: "parser-failed", id });
+        const { review, plan } = built.value;
+        post({ type: "done", id, review: compact(review), plan });
     };
 
-    scope.onmessage = ({ data }) => {
-        if (data.type === "analyse") {
-            void run(data);
-            return;
-        }
-        answers.get(data.ask)?.(data);
-        answers.delete(data.ask);
+    /** A bug: the open fails with its message. */
+    const fail = (id: number, thrown: unknown) => {
+        console.error("[pr-blackboard] couldn't read this PR", thrown);
+        post({ type: "failed", id, message: messageOf(thrown) });
+    };
+
+    return (message) => {
+        if (message.type === "analyse") return void run(message).catch((thrown: unknown) => fail(message.id, thrown));
+        asks.waiting.get(message.ask)?.(message);
+        asks.waiting.delete(message.ask);
     };
 };
