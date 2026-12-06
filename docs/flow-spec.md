@@ -3,9 +3,9 @@
 The spec for the board, the reading flow with and without the panel, and
 the panel itself: what a reviewer needs to understand a pull request and
 move through it, and nothing else (section 10 lists what was cut). Worked
-examples: honojs/hono#5513 (`src/lib/fixtures/hono-5513.json`) and the
+examples: honojs/hono#5513 (`src/test/fixtures/hono-5513.json`) and the
 stress case excalidraw/excalidraw#12237
-(`src/lib/fixtures/excalidraw-12237.json`, 9.4).
+(`src/test/fixtures/excalidraw-12237.json`, 9.4).
 
 ## 0. The product
 
@@ -134,27 +134,27 @@ An uncertain link is neither drawn nor listed.
 | Module | What it does | Replaces |
 |---|---|---|
 | `vendor/web-tree-sitter.ts` | web-tree-sitter 0.27.1's `web-tree-sitter.js` (MIT), vendored as `marked` is, with its patches: its Node-only branches go (`import("module")`, `import("fs/promises")`, the `fs` loader), and so do its web loaders (`Language.load`'s URL branch, `readAsync`, `readBinary`, the streaming instantiation), since it gets every file as bytes; a grammar's EM_ASM or EM_JS code throws instead of reaching `eval` (no pinned grammar has any); `import.meta.url` reads `undefined`, and the doc comments esbuild would keep in the bundle are gone (24 KB). Unpatched, the marketplace build refuses the bare imports `module` and `fs/promises`, and Drawdy's static scan flags the loaders' `fetch` and `XMLHttpRequest` and the `eval`. Header: version, the npm file's SHA-256 (`7c49e3c1…4b8110`), the patches, `// @ts-nocheck` | |
-| `lib/sha256.ts` | SHA-256 in plain TypeScript; the driver's worker has no `crypto.subtle` | |
-| `lib/syntax.ts` | A's: `createSyntax(runtimeBytes)` (`Parser.init` with `wasmBinary` and a `locateFile`, which the bundle needs since it has no module URL), each grammar loaded with what its linker asks: a text repair (tree-sitter-typescript 0.23.2's call signatures) and a units query (the grammar's `tags.scm`, its definitions only, moved onto the flat tree); the tree flattened into typed arrays | the JS patterns in `findDecls` for parsed files |
-| `lib/langs/pack.ts` | The contract between the core and the languages ([languages.md](languages.md)): a `LanguagePack` (extensions, grammar pins, colours, line patterns, test names, card names) that the driver and the worker read, and a `Linker` (a rule table for the shared linker, or a linker of its own) that only the worker reads | |
-| `lib/langs/index.ts`, `linkers.ts` | Every pack (`PACKS`) and every linker (`LINKERS`), one line each | |
-| `lib/language.ts` | A file's pack, grammar and role, from its name | |
-| `lib/linking.ts` | The linker that reads a file, a parsed file's facts, and every reference a PR's linkers resolve | |
+| `lib/core/sha256.ts` | SHA-256 in plain TypeScript; the driver's worker has no `crypto.subtle` | |
+| `lib/engine/syntax.ts` | A's: `createSyntax(runtimeBytes)` (`Parser.init` with `wasmBinary` and a `locateFile`, which the bundle needs since it has no module URL), each grammar loaded with what its linker asks: a text repair (tree-sitter-typescript 0.23.2's call signatures) and a units query (the grammar's `tags.scm`, its definitions only, moved onto the flat tree); the tree flattened into typed arrays | the JS patterns in `lineUnits` for parsed files |
+| `lib/engine/pack.ts` | The contract between the core and the languages ([languages.md](languages.md)): a `LanguagePack` (extensions, grammar pins, colours, line patterns, test names, card names) that the driver and the worker read, and a `Linker` (a rule table for the shared linker, or a linker of its own) that only the worker reads | |
+| `lib/registry/packs.ts`, `lib/pipeline/linkers.ts` | Every pack (`PACKS`) and every linker (`LINKERS`), one line each | |
+| `lib/registry/language.ts` | A file's pack, grammar and role, from its name | |
+| `lib/pipeline/linking.ts` | The linker that reads a file, a parsed file's facts, and every reference a PR's linkers resolve | |
 | `lib/langs/javascript/facts.ts` | A's: per file, the declarations a card can stand for (units), scopes and bindings, every identifier that refers to something (sites), imports, exports, class and object shapes; each part in `facts/` (`units.ts`, `scopes.ts`, `modules.ts`, `sites.ts`, `shapes.ts`, and `nodes.ts`, the syntax helpers they share) | |
 | `lib/langs/javascript/resolve.ts` | A's resolver, less its uncertain results (2.2.5): what each site names; in `resolve/`, what each expression, type and member is known to be (`evaluator.ts`, its values in `values.ts`), the files an import may stand for (`paths.ts`) and the builtin rule (`builtins.ts`) | `useEdges`, `referenceRows`, `importEdges` and `mentions` for parsed files |
-| `lib/anyfacts.ts` | The generic file index (2.2.10): per file, the units its `tags.scm` defines, scopes and bindings, sites and imports, as a language's rule table reads its nodes | |
-| `lib/anylink.ts` | The generic resolver (2.2.10): one declaration proven through scopes, imports, a package's files, and the members of a receiver whose type is written, built or a class's own; a language that resolves its own files (Java) gets them all at once | `callEdges`, `callsTo` and `rust.ts`: the name-matched calls of every other language |
-| `lib/langs/<language>/` | A pack each: `index.ts` the pack; for Python, Go, Rust and Java, `linker.ts` (the units query, the rule table, the resolver and the read hints), `rules.ts` (nodes, scopes, card names), what the resolver reads (`typing.ts`; Java's own resolver, `java/resolver.ts`, and read tier, `java/wants.ts`) and how a module names files (`modules.ts`); `java/jdk.ts`, the JDK types Java's resolver knows, generated from JDK 21 by reflection. C#, PHP, Elixir and Clojure have resolvers of their own (`docs/languages.md`); Kotlin, C, C++, Scala and Haskell parse their units alone (`units-only.ts`); Swift and Ruby have line patterns alone; `c-family.ts` holds what the C family shares, `formats.ts` the file kinds with no declarations | |
-| `lib/sources.ts` | The read tier (2.2.3): what each linker reads beside the changed files (a tsconfig through JavaScript's session, `langs/javascript/tsconfig.ts`; `go.mod`; Python's package markers), import candidates, reading through an injected `read(path)` | the source list in `open.ts` |
-| `lib/model.ts` | Cards and links from A's `board.ts`, in `lib/model/`: line ownership (`changes.ts`), threads and their columns (`threads.ts`), the cards with the context caller and file cards (`cards.ts`), links by region (`links.ts`), where tests and file cards hang (`place.ts`), the card limit (`limit.ts`). `Review`, `Pin` and `Link` keep their shape; a parsed unit becomes a `ChangedSymbol`, id `path:nameLine` | `symbolBoard`, `fileBoard`, `addTests` and the mention block |
-| `lib/symbols.ts` | Cards by line patterns, for files no parser reads (2.2.7), with each pack's patterns; card names (`labelOf`); `testCases` | |
-| `driver/grammars.ts` | The parser's files: the pins (the runtime's, and each pack's grammars), the download, kv-storage, the SHA-256 check (2.2.2) | |
+| `lib/engine/rule-table.ts` | The shared file index (2.2.10): per file, the units its `tags.scm` defines, scopes and bindings, sites and imports, as a language's rule table reads its nodes | |
+| `lib/engine/rule-resolution.ts` | The shared resolver (2.2.10): one declaration proven through scopes, imports, a package's files, and the members of a receiver whose type is written, built or a class's own; a language that resolves its own files (Java) gets them all at once | `callEdges`, `callsTo` and `rust.ts`: the name-matched calls of every other language |
+| `lib/langs/<language>/` | A pack each: `index.ts` the pack; for Python, Go, Rust and Java, `linker.ts` (the units query, the rule table, the resolver and the read hints), `rules.ts` (nodes, scopes, card names), what the resolver reads (`typing.ts`; Java's own resolver, `java/resolver.ts`, and read tier, `java/wants.ts`) and how a module names files (`modules.ts`); `java/jdk.ts`, the JDK types Java's resolver knows, generated from JDK 21 by reflection. C#, PHP, Elixir and Clojure have resolvers of their own (`docs/languages.md`); Kotlin, C, C++, Scala and Haskell parse their units alone (`units-only.ts`); Swift and Ruby have line patterns alone; `c-like.ts` holds what the C-like languages share, `formats.ts` the file kinds with no declarations | |
+| `lib/pipeline/sources.ts` | The read tier (2.2.3): what each linker reads beside the changed files (a tsconfig through JavaScript's session, `langs/javascript/tsconfig.ts`; `go.mod`; Python's package markers), import candidates, reading through an injected `read(path)` | the source list in `open.ts` |
+| `lib/board/review.ts` | Cards and links from A's `board.ts`, in `lib/board/review/`: line ownership (`changes.ts`), threads and their columns (`threads.ts`), the cards with the context caller and file cards (`cards.ts`), links by region (`links.ts`), where tests and file cards hang (`hang.ts`), and the card limit (`limit.ts`); `buildReview` (`review/build.ts`) runs them, and `pipeline/analyse.ts` plans the board. `review.ts` keeps the types: `Review`, `Pin` and `Link` keep their shape; a parsed unit becomes a `ChangedUnit`, id `path:nameLine` | `symbolBoard`, `fileBoard`, `addTests` and the mention block |
+| `lib/registry/line-units.ts` | Declarations by line patterns, for files no parser reads (2.2.7), with each pack's patterns; `review/changes.ts` finds the changed ones, as it does a parsed file's units | |
+| `driver/parser/grammars.ts` | The parser's files: the pins (the runtime's, and each pack's grammars), the download, kv-storage, the SHA-256 check (2.2.2) | |
 | `worker/serve.ts` | The parser worker (2.2.2): the read tier, the parse, the links and the review with its board's plan, asking the driver for each file it reads and for the parser's files; it makes no request | |
 | `worker/script.ts` | `serve` and all it uses, bundled and minified by `npm run worker` into one script kept as text; a test and `npm run check` fail while it is behind its sources | |
-| `driver/parser.ts` | Starts the worker from that script, and a fresh one, once, when it breaks during an open; reads each file the worker asks for and answers its asks for the parser's files; reports the download | |
-| `driver/network.ts` | `fetchGithubOrJsdelivr`, the one function that makes a request: the GitHub API through the quota watcher, the files the worker reads, the parser's files. It refuses any URL outside `api.github.com`, `raw.githubusercontent.com` and `cdn.jsdelivr.net/npm/` | |
-| `driver/words.ts` | `inWords`: an error whose message the panel shows as it is; `explain` and `failureOf`: any failure in the reader's words | the runtime's `IN_WORDS` |
-| `driver/open.ts` | `loadReview`: the pull request and its files from GitHub, then the parser's review and plan; `reviewAt`, a pinned board's review; `pinBoard`, the one add call | |
+| `driver/parser/parser.ts` | Starts the worker from that script, and a fresh one, once, when it breaks during an open; reads each file the worker asks for and answers its asks for the parser's files; reports the download | |
+| `driver/host/network.ts` | `fetchGithubOrJsdelivr`, the one function that makes a request: the GitHub API through the quota watcher, the files the worker reads, the parser's files. It refuses any URL outside `api.github.com`, `raw.githubusercontent.com` and `cdn.jsdelivr.net/npm/` | |
+| `driver/report/failure.ts`, `words.ts` | `inWords`: an error whose message the panel shows as it is; `annotationOf` and the rest of `words.ts`: any failure in the reader's words | the runtime's `IN_WORDS` |
+| `driver/github/reviews.ts`, `driver/board/pinning.ts` | `load`: the pull request and its files from GitHub, then the parser's review and plan; `at`, a pinned board's review; `pinBoard`, the one add call | |
 
 `buildReview` stays pure: it takes the pull request, its files, the texts
 read, and the facts and resolved sites. The facts are not stored; the
@@ -232,7 +232,7 @@ runtime, 30 ms for TypeScript), parses and resolves.
   keeps (`compact`: no diff of a file without a card, 3 MB for Bun's,
   against 84 MB whole) with the board's plan, so the driver plans
   nothing. The worker makes no request: the driver reads each file
-  through its one network function (`driver/network.ts`), the only line
+  through its one network function (`driver/host/network.ts`), the only line
   Drawdy's static scan flags. Where no worker can start, the open fails
   in words. A worker that breaks is ended and the open goes on in a
   fresh one; if that one breaks too, the open fails in words, and the
@@ -425,7 +425,7 @@ its own type.
 
 2.2.7 **Other languages.** Ruby, Swift, `.vue` and `.svelte` (highlighted
 as JavaScript, not parsed), and a file of a
-parsed language the parser can't read, keep `symbols.ts`: declarations
+parsed language the parser can't read, keep line patterns (`line-units.ts`): declarations
 found by shape and indentation, as cards with no string. A language gets
 strings when its rule table ships with a measured gate (2.2.10); until
 then nothing on its board links by name. A file can't be read when its
@@ -458,60 +458,60 @@ never at run time):
   their `tags.scm` definitions and none of its references; hono's generic
   call signature parses without an error after the repair; a `@flow` file
   and one over the error line go to the line patterns.
-- `langs/packs.test.ts`: every pack's id, extensions and fence names its
+- `registry/packs.test.ts`: every pack's id, extensions and fence names its
   own; every grammar pinned to an exact devDependency and its wasm's
   SHA-256; one linker for every pack with a grammar, none for the rest;
   each rule table's units query its package's `tags.scm` unchanged.
-- `anyfacts.test.ts`: Python's, Go's and Rust's units and card names,
-  `def new` and `def delete`, a joined `@overload` group and property, a
-  property named without `()`, a PEP 695 alias, a Go label at column 0,
+- `python.test.ts`, `go.test.ts` and `rust.test.ts` (in `langs/`):
+  Python's, Go's and Rust's units and card names, `def new` and
+  `def delete`, a joined `@overload` group and property, a property
+  named without `()`, a PEP 695 alias, a Go label at column 0,
   Rust attributes and impls, and names in f-strings but never in
   docstrings, comments or strings.
-- `anylink.test.ts`: the rules of 2.2.10, each with the case that must make
-  no link: a local, a parameter or a builtin of the same name; C3 order
-  and `super()`; a base not read; an attribute set on `self` or in the
-  class body; a forward reference but no `Literal` string; a default value
-  read outside its function; a class body read in order; a package's
-  files and go.mod; `_test.go` names; an interface or a field holding a
-  function; a method's own type; a Go or Rust local used above its
-  statement or in its own value; Rust's inherent methods, a trait impl,
-  macros, and an inline module. And the link reviewer's repros (round 1):
-  a declaration's own name and an enum variant; names a macro binds;
-  `self`, `super()` and `Self` in a class or impl inside a function; a
-  standard-library name, a folder elsewhere and a module two roots hold;
-  Go, PEP 695 and Rust type parameters and a class body's annotation;
-  build constraints and twins; a package clause, `package main`,
-  `//go:build ignore` and a nested go.mod; a by-value trait method;
+- The same three, and `java.test.ts`: the rules of 2.2.10, each with the
+  case that must make no link: a local, a parameter or a builtin of the
+  same name; C3 order and `super()`; a base not read; an attribute set on
+  `self` or in the class body; a forward reference but no `Literal`
+  string; a default value read outside its function; a class body read in
+  order; a package's files and go.mod; `_test.go` names; an interface or a
+  field holding a function; a method's own type; a Go or Rust local used
+  above its statement or in its own value; Rust's inherent methods, a
+  trait impl, macros, and an inline module. And the link reviewer's repros
+  (round 1): a declaration's own name and an enum variant; names a macro
+  binds; `self`, `super()` and `Self` in a class or impl inside a
+  function; a standard-library name, a folder elsewhere and a module two
+  roots hold; Go, PEP 695 and Rust type parameters and a class body's
+  annotation; build constraints and twins; a package clause, `package
+  main`, `//go:build ignore` and a nested go.mod; a by-value trait method;
   `nonlocal`; `__all__`; an attribute write; a Go conversion. Round 2's:
-  build answers kept from one review for the next; a `&mut self`
-  receiver and Write's, Read's and a Copy type's trait methods; receivers
-  bound in a macro's nested tokens; a root the reads never asked about;
-  `sys.path` by run order (imports above an append, above a change in a
-  function, and below a module-level call of a function that changes
-  it); a deferred class-body annotation; go/build's 25 cases, a file name
-  cut at its first dot among them. Round 3's: `sys.path` under another
-  name; a `Box<Self>` or `&&T` receiver; a typed parameter's mode; a
-  bitwise `|` in a macro; a method annotation naming a class below it.
-  Round 4's: closures after `async`, `&mut` and `break` in a macro;
-  `os.sys.path`, the list handed to a call, and a chain of names for it.
-  Java's (request 66), each with the case that must make no link: roots
-  and src/test seeing src/main, and nothing in another module's root nor
-  a test fixture's; no type through an on-demand import; java.lang's
-  names only once the package is known to hold none; a JDK package's type
-  never a stub's; a static on-demand import's field hiding a type, its
-  non-static member class, and a class not read hiding every name; the
-  review's ten cases (a parse gap, a parameterized receiver or parameter
-  type, a class's header, protected access, a try's resource, Lombok and
-  the rest); shadowing by a
-  member type, a local class or a single import; a variable before a type
-  of its name; unqualified calls with a supertype not read; overloads by
-  arity, by their arguments' static types (javac's three phases, `null`,
-  boxing, varargs, a final class, a lambda's arity), and across a
-  hierarchy by erasure; comments between arguments; type parameters,
-  `var`, a type variable bound by a subclass or to its one bound, and
-  `<T> T id(T x)`; enums, records and their accessors, default methods,
-  method references, anonymous classes; constructors by `new`, `this` and
-  `super`; private and package access; `this`, `super` and `Outer.this`.
+  build answers kept from one review for the next; a `&mut self` receiver
+  and Write's, Read's and a Copy type's trait methods; receivers bound in
+  a macro's nested tokens; a root the reads never asked about; `sys.path`
+  by run order (imports above an append, above a change in a function, and
+  below a module-level call of a function that changes it); a deferred
+  class-body annotation; go/build's 25 cases, a file name cut at its first
+  dot among them. Round 3's: `sys.path` under another name; a `Box<Self>`
+  or `&&T` receiver; a typed parameter's mode; a bitwise `|` in a macro; a
+  method annotation naming a class below it. Round 4's: closures after
+  `async`, `&mut` and `break` in a macro; `os.sys.path`, the list handed
+  to a call, and a chain of names for it. Java's (request 66), each with
+  the case that must make no link: roots and src/test seeing src/main, and
+  nothing in another module's root nor a test fixture's; no type through
+  an on-demand import; java.lang's names only once the package is known to
+  hold none; a JDK package's type never a stub's; a static on-demand
+  import's field hiding a type, its non-static member class, and a class
+  not read hiding every name; the review's ten cases (a parse gap, a
+  parameterized receiver or parameter type, a class's header, protected
+  access, a try's resource, Lombok and the rest); shadowing by a member
+  type, a local class or a single import; a variable before a type of its
+  name; unqualified calls with a supertype not read; overloads by arity,
+  by their arguments' static types (javac's three phases, `null`, boxing,
+  varargs, a final class, a lambda's arity), and across a hierarchy by
+  erasure; comments between arguments; type parameters, `var`, a type
+  variable bound by a subclass or to its one bound, and `<T> T id(T x)`;
+  enums, records and their accessors, default methods, method references,
+  anonymous classes; constructors by `new`, `this` and `super`; private
+  and package access; `this`, `super` and `Outer.this`.
 - `facts.test.ts`: the unit kinds of 2.2.4 with their lines and ids, and
   that names in strings, templates, comments and object keys are not
   sites.
@@ -530,7 +530,7 @@ never at run time):
   (src/main's from src/test, never another module's nor a package
   imported on demand), java.lang's names a declaration's header writes,
   and supertypes a nested type of the same name doesn't hide.
-- `model.test.ts`: hono's ten links, the two Vite cases on their own small
+- `review.test.ts`: hono's ten links, the two Vite cases on their own small
   diffs, no `mentions`; a Python pull request's calls, uses and tests
   through its resolver; no string for a language without a table; a Go
   call chain keeping its cards on a full board among types many functions
@@ -542,9 +542,9 @@ never at run time):
   its name (5.2); a class card folding its methods (5.1).
 - `layout.test.ts`: no string from the row under to a card not above it
   (3.4.1).
-- `open.test.ts`: `loadReview` through a fake fetch, cold (one jsDelivr
-  request per file needed) and warm (none); a wrong hash fails in words
-  and stores nothing.
+- `github/reviews.test.ts` and `parser/grammars.test.ts`: a review loaded
+  through a fake fetch, cold (one jsDelivr request per file needed) and
+  warm (none); a wrong hash fails in words and stores nothing.
 - Fixtures gain `raw`: every path the read tier fetched with its text, and
   `null` for each 404, saved from git at the head (no GitHub request).
   `check.ts`, the previews and the gate serve a saved pull request through
@@ -552,7 +552,7 @@ never at run time):
   `node_modules`, and on the reload boot expects no jsDelivr request.
 
 2.2.9 **The score gate.** Before the build stage ends, the gate runs
-PR Blackboard's own `loadReview` on the 15 scored pull requests through a fake
+PR Blackboard's own review loading on the 15 scored pull requests through a fake
 fetch and scores `review.links`, all of them, drawn or listed, with the
 research's rules (`exp-parser/scripts/score.ts`, `truth-ext.ts`). It
 passes when no link is wrong, in pair or kind (`context` counts as
@@ -624,12 +624,13 @@ from another module of the repository, which the reads don't see;
 reaching them would cost one more GitHub request per open.
 
 2.2.10 **One linker for Python, Go and Rust** (request 58). A per-file
-index (`anyfacts.ts`) and a resolver (`anylink.ts`) know no language;
-each language adds a rule table (`langs/`): which nodes open scopes, which
-bind names, what an identifier is (a declaration's name, a member after
-`.`, a segment after `::`, or a bare name), how imports read, and how a
-module names files. The units come from the grammar's own `tags.scm`
-(2.2.4). A name resolves only when exactly one declaration is proven:
+index (`rule-table.ts`) and a resolver (`rule-resolution.ts`) know no
+language; each language adds a rule table (`langs/`): which nodes open
+scopes, which bind names, what an identifier is (a declaration's name, a
+member after `.`, a segment after `::`, or a bare name), how imports read,
+and how a module names files. The units come from the grammar's own
+`tags.scm` (2.2.4). A name resolves only when exactly one declaration is
+proven:
 
 - **Scopes.** A bare name goes through the scopes around it. A class body
   is seen only by the code right in it (Python), and an impl's or a
@@ -756,7 +757,7 @@ are resolved: a site can only reach a unit of its own name, or one through
 an import's local name. Measured by the gate (2.2.9) against pyright's
 definitions (Python) and go/types (Go), and by hand on Bun's Rust.
 
-**Java** (request 66). Java shares the index (`anyfacts.ts`) and brings
+**Java** (request 66). Java shares the index (`rule-table.ts`) and brings
 its own resolver (`langs/java/`), since its names follow the JLS rather
 than nested scopes, and it gets the files read all at once. A name
 resolves only when, for code that compiles, exactly one declaration is
@@ -853,8 +854,8 @@ proven:
 
 ## 3. Layout
 
-Canvas units, from the board's top-left corner. `space.ts` still places the
-board in free space near the camera.
+Canvas units, from the board's top-left corner. `driver/board/pinning.ts`
+places the board in free space near the camera.
 
 ### 3.1 The hono#5513 board
 
@@ -1342,7 +1343,7 @@ its version and `// @ts-nocheck`. The marketplace builds from the
 repository with no `node_modules` and allows only
 `@drawdy/driver-protocol` as a bare import (`DEFAULT_IMPORT_WHITELIST` in
 the host's `extension-builder.ts`), so the whitelist stays exactly as it
-is. `lib/markdown.ts` (pure) is the one typed door to it: it uses only
+is. `lib/render/markdown.ts` (pure) is the one typed door to it: it uses only
 the `Lexer`, declares the few token shapes it reads, and renders the
 tokens itself, so every tag it writes is one it chose and all text is
 escaped. GitHub's emoji shortcodes show as GitHub shows them: `emojify`
@@ -1424,7 +1425,7 @@ and `height`. If none is PR Blackboard's, PR Blackboard stops there. The live
 rect and the mark's size give the card-local height, so fold rows are
 hit-tested from that one read. Only for a click that needs the links (a
 string or a label) does PR Blackboard read that pull request's marks
-(`readBoard`) and keep them as the index; a clicked mark the index lacks
+(`markedByPr`) and keep them as the index; a clicked mark the index lacks
 (an undo brought a card back) rebuilds it once. Following a string and
 the camera need no stored review and no GitHub request.
 
@@ -1732,7 +1733,7 @@ requests: oven-sh/bun#30412, Bun's Rust rewrite, left the list on
 2026-10-12 because it takes 23 of the 60 an hour. Every
 example is by the project's creator or a member of its core team, merged,
 with its head commit still readable (requests 27, 28 and 40); the rule
-sits on `SUGGESTIONS` in `src/shared/suggestions.ts` too, so later changes
+sits on `EXAMPLES` in `src/driver/panel/examples.ts` too, so later changes
 keep it. Each draws strings on the board; mattpocock/skills#783 is gone
 (the owner: "too stupid easy"). The titles ship there exactly as GitHub's
 API gives them, so the start view costs no GitHub request. PR Blackboard keeps
@@ -1903,7 +1904,7 @@ region, and the marks are `aria-hidden` and differ in shape, so colour is
 never the only signal.
 
 7.2.7 **Icons** (request 41): every icon is Lucide 1.53.0 (ISC), inlined
-from `src/shared/icons.ts` on Lucide's 24-unit grid with its 2-unit
+from `src/lib/render/icons.ts` on Lucide's 24-unit grid with its 2-unit
 stroke: `link` in the field, `house`, `refresh-cw`, `brush-cleaning`,
 `scan` and `file-text` for Home, Rebuild, Clear, Overview and
 Description, `chevron-left` and `chevron-right` for Previous and Next,
@@ -2130,9 +2131,11 @@ confirm (7.3.3), or an error from an action in the reading view (the start
 view's error box, `role="alert"`): a rebuild that failed, or a step, a
 follow or Read all that did. It clears at the reader's next action, in the
 panel or a click on the board. A failed rebuild leaves the board as it
-was; one that fails while the reader is on another board says so on that
-board's line, `honojs/hono#5513 · failed: GitHub can't find this PR any
-more.`
+was, and its line leads with what failed: `Couldn't rebuild. Can't reach
+GitHub. Check your connection and try again.` One that fails while the
+reader is on another board says so on that board's line, naming the PR
+and with no Try again: `Couldn't rebuild honojs/hono#5513. GitHub can't
+find this PR any more.`
 
 7.3.5 **Keys:** `←` and `→` step; `Esc` dismisses an open confirm, and
 only that, else it closes Read all; while the reading view has focus. In
@@ -2180,9 +2183,10 @@ earlier mark shape is read (request 32).
 to its overview, silently: the camera shows it is there. A board at an older commit is another board: the new one goes in
 free space beside it.
 
-8.4 **Stored reviews.** One shape, `REVIEW_VERSION` 12 (each file's
-length at the head commit, which decides `View full file`, 5.1.2); a
-stored copy of any other version is fetched again. Nothing is migrated.
+8.4 **Stored reviews.** One shape, `REVIEW_VERSION` 14 (each file's
+length at the head commit, which decides `View full file`, 5.1.2, and
+each symbol's `cardName`); a stored copy of any other version is fetched
+again. Nothing is migrated.
 
 8.5 **Edge cases.** No readable declarations: file cards joined by
 `imports` strings. Only docs or config: the PR card and one row of file
@@ -2293,7 +2297,7 @@ of 5.5.1, raw HTML, an image, a `<details>` and a `<script>`.
 requests (the pull request, its files with `?per_page=100` so a second
 page never counts, and nothing else from the API; head
 files from raw.githubusercontent.com), saved as
-`src/lib/fixtures/excalidraw-12237.json` in the hono fixture's shape
+`src/test/fixtures/excalidraw-12237.json` in the hono fixture's shape
 (`source`, `pull`, `files`, and `raw`, 2.2.8). Excalidraw is MIT; the README
 credits it beside Hono.
 

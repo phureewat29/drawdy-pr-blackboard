@@ -3,7 +3,7 @@
 PR Blackboard reads every language through a language pack: a folder in
 `src/lib/langs/`. The core (reading, the review, layout, cards, the driver)
 knows no language. It reads them through two lists and one contract,
-`src/lib/langs/pack.ts`.
+`src/lib/engine/pack.ts`.
 
 | Language | Pack | Cards | Lines |
 |---|---|---|---|
@@ -21,7 +21,7 @@ knows no language. It reads them through two lists and one contract,
 | Kotlin | `kotlin/` | parsed | rule table, own resolver |
 | C++, Scala, Haskell | `cpp/`, `scala/`, `haskell/` | parsed | none: units only |
 | Swift, Ruby | `swift/`, `ruby/` | line patterns | none |
-| CSS, HTML, JSON, YAML, TOML, Markdown, shell, SQL | `formats.ts` | whole files | none |
+| CSS, HTML, JSON, YAML, TOML, Markdown, shell, SQL | `formats/` | whole files | none |
 
 ## The contract
 
@@ -33,33 +33,33 @@ driver and the parser worker read.
 | Field | What it says | Read by |
 |---|---|---|
 | `id` | A short, stable code that reviews store: `py`, `rs` | everything |
-| `name` | What the reader is told: "Downloading the Python parser" | `driver/grammars.ts` |
-| `extensions`, `names`, `fences` | Which files are this language, and which Markdown fences | `language.ts` |
-| `grammars` | Each tree-sitter grammar: its name, the extensions it parses, its pin (npm package, version, file, SHA-256), and whether its cards name methods with their type | `language.ts`, `driver/grammars.ts`, `card/` |
-| `highlight` | Keywords, the line comment, block comments, the characters that open a string; `false` for plain text | `highlight.ts` |
-| `lines` | Line patterns that find declarations where no parser reads the file, and comment lines | `symbols.ts` |
-| `tests`, `cases` | Test file names (`_test.go`), and test case names (`describe("…")`) | `language.ts`, `symbols.ts` |
-| `naming` | How a card joins a member's type to its name: `Store.delete()`, `Request::new()` | `symbols.ts` |
+| `name` | What the reader is told: "Downloading the Python parser" | `driver/parser/grammars.ts` |
+| `extensions`, `names`, `fences` | Which files are this language, and which Markdown fences | `registry/language.ts` |
+| `grammars` | Each tree-sitter grammar: its name, the extensions it parses, its pin (npm package, version, file, SHA-256), and whether its cards name methods with their type | `registry/language.ts`, `driver/parser/grammars.ts`, `board/card/` |
+| `highlight` | Keywords, the line comment, block comments, the characters that open a string; `false` for plain text | `render/highlight.ts` |
+| `lines` | Line patterns that find declarations where no parser reads the file, and comment lines | `registry/line-units.ts` |
+| `tests`, `cases` | Test file names (`_test.go`), and test case names (`describe("…")`) | `registry/language.ts`, `board/test-cases.ts` |
+| `naming` | How a card joins a member's type to its name: `Store.delete()`, `Request::new()` | `engine/naming.ts` |
 
 **The linker**, `linker.ts`, exports a `Linker`: how the parser worker turns
 the files into units and references. It comes in two kinds.
 
 - A `RulesLinker` plugs a rule table into the shared linker
-  (`anyfacts.ts`, `anylink.ts`): `units`, the grammar's `tags.scm`, whose
-  `definition.*` captures are the declarations; `rules`, how the syntax
+  (`engine/rule-table.ts`, `engine/rule-resolution.ts`): `units`, the
+  grammar's `tags.scm`, whose `definition.*` captures are the declarations; `rules`, how the syntax
   reads; `resolver`, how names resolve; and the read hints, the files the
   read tier fetches beside a changed file (`configFiles`, `packageMarkers`,
   `isPackage`, `wants`). Every rule table is linked in one pass.
 - An `OwnLinker` indexes and links its files itself, as JavaScript and
   TypeScript do. Its `session` hooks into set points of the read tier
-  (`sources.ts`): before the changed files, after them, before imports,
+  (`pipeline/sources.ts`): before the changed files, after them, before imports,
   each import, then the link step.
 
 Both kinds may give `prepare` (a text repair for a grammar's gap),
 `isImport` (which top-level statements import), `local` (names never
 leave their file) and `blocks`: files of another format whose code sits in
 blocks, read by the linker's grammars. For each such file, by extension,
-`blocks.read` gives the grammar its blocks are written in and the text to
+`blocks.input` gives the grammar its blocks are written in and the text to
 parse: the file's own length, everything outside the blocks blank, so
 cards and lines keep the file's own lines. A file whose blocks it can't
 read cleanly gets line-pattern cards. An own linker's `index` may still
@@ -86,12 +86,12 @@ declaration file beside the code it describes (`x.d.ts` beside `x.js`,
 `paths` also maps) never takes a line from it.
 
 A language whose calls can't be proven yet gets a linker of units alone,
-`unitsOnly` (`units-only.ts`): a rule table with units and nothing else,
+`unitsOnly` (`engine/units-only.ts`): a rule table with units and nothing else,
 and a resolver that names nothing, apart from every other language's. Its
 files get a card per changed declaration, and draw no line. A declaration
 whose range the parser can't vouch for is no unit (in or right before an
 ERROR node, or a check of the pack's own), so its lines go to its file's
-card. `UnitRule` may give a unit's `end`, where its node runs on over blank
+card. A `FoundUnit` may give its `end`, where its node runs on over blank
 lines and comments (Scala's indented blocks), and its `doc`, where its doc
 comments aren't its siblings in the tree (Haskell's `-- |`).
 
@@ -113,15 +113,15 @@ a file the board didn't read in a package it did read, where an overload,
 an extension or a contract may hide, and library contracts it doesn't
 know: kotlin.test's `assertIs` is the only one it takes to imply a type.
 
-**The two lists.** `langs/index.ts` lists every pack (`PACKS`);
-`langs/linkers.ts` lists every linker (`LINKERS`). A pack with no linker
+**The two lists.** `registry/packs.ts` lists every pack (`PACKS`);
+`pipeline/linkers.ts` lists every linker (`LINKERS`). A pack with no linker
 gets cards from its line patterns and draws no lines; so does a file the
 parser can't trust, whatever its pack. The lists are
 apart because the driver bundles `PACKS`, and a linker would bring the
 parser into it: `npm run check` fails when any file of a pack's folder
 but its `index.ts` reaches the driver. So `index.ts` imports no parser
 code, and everything else in the folder belongs to the parser worker.
-`langs/packs.test.ts` fails when a pack with a grammar has no linker.
+`registry/packs.test.ts` fails when a pack with a grammar has no linker.
 
 C and C++ share one resolver (`c/resolver.ts`): a header (`.h`) is read
 by C++'s grammar, which reads C headers better than C's does, so C's lines
@@ -146,9 +146,9 @@ of reach:
 - a macro an unlisted library's header makes of a name unlike the header's
   (`<foo/bar.h>` making `baz_open` a macro).
 
-Packs share what is common through plain modules beside them:
-`c-family.ts` (the C family's keywords and line patterns) and
-`formats.ts` (the file kinds with no declarations). What applies to every
+Packs share what is common through plain modules: `engine/c-like.ts`
+(the C-like languages' keywords and line patterns) and `langs/formats/`
+(the file kinds with no declarations). What applies to every
 file whatever its language stays in the core: test folders and suffixes,
 `//` and `/*` comment lines, lines that look like imports, the lockfiles
 and generated folders, and when the parser's tree isn't trusted (a leading
@@ -159,8 +159,8 @@ and generated folders, and when the parser's tree isn't trusted (a leading
 A pack's `index.ts` ships twice in the marketplace bundle, in the driver
 and in the parser worker's script, so keep it to data; a linker ships once,
 minified, in the worker's script. Measured in the bundle, a pattern-only
-pack costs about 1 KB; a units-only pack 3 to 6 KB, and `units-only.ts`
-3 KB; a pack with a rule table 15 to 40 KB (Go 15 KB, Rust 21 KB, Python
+pack costs about 1 KB; a units-only pack 3 to 6 KB, and
+`engine/units-only.ts` 3 KB; a pack with a rule table 15 to 40 KB (Go 15 KB, Rust 21 KB, Python
 22 KB, PHP 28 KB, Elixir 30 KB, Clojure 39 KB); JavaScript and TypeScript,
 68 KB with Vue and Svelte components; C#, 55 KB; C, with its build-file
 reader and libraries' macros, 97 KB; Kotlin, with its standard library's
@@ -189,21 +189,21 @@ On a branch, until the last step:
 3. **Units.** Copy the package's `queries/tags.scm` unchanged into
    `linker.ts` as `units`. Where it has none, write a query whose
    `definition.<kind>` captures sit on the declarations, with a `@name`.
-   With `unitsOnly` (`units-only.ts`) the language can ship here: a card
+   With `unitsOnly` (`engine/units-only.ts`) the language can ship here: a card
    per declaration, no lines. Check the units' ranges against a compiler
    or the code's layout on real files first.
 4. **Rules and read hints.** Write the rule table (`rules.ts`): scopes,
    bindings, identifiers, imports and card names. Then the resolver
    (`typing.ts`), how a module names files (`modules.ts`), what the read
-   tier fetches beside a file, and which statements import (`isImport`). Start from the closest pack: `python/`
-   (modules by path), `go/` (packages, `go.mod`), `rust/` (one file),
+   tier fetches beside a file, and which statements import (`isImport`).
+   Start from the closest pack: `python/` (modules by path), `go/` (packages, `go.mod`), `rust/` (one file),
    `java/` (a resolver of its own). A name links only when exactly one
    declaration is proven. Add the linker's line to `LINKERS`: the tests and
    the gate need it.
 5. **Unit tests.** Test each rule with a case that links and a case that
    must make no link: a local, an unknown receiver, an import not read, two
-   declarations of one name, shadowing. Follow `anyfacts.test.ts` and
-   `anylink.test.ts`.
+   declarations of one name, shadowing. Follow Python's, Go's and Rust's
+   tests.
 6. **Truth gate.** In the score gate (`research/gate/`, beside this
    repository), add a group to `groups.ts` with its PRs
    (`truth/<group>/prs.json`, each with GitHub's saved answers), a frozen
