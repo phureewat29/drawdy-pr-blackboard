@@ -1,55 +1,52 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { PrFile, PrInfo, PrRef } from "../lib/github.ts";
-import { analyse, type Review } from "../lib/model.ts";
+import type { PrFile, PrInfo } from "../lib/github/github.ts";
+import { filesOf, prInfoOf } from "../lib/github/answers.ts";
+import { parsePrUrl, type PrRef } from "../lib/github/pr-ref.ts";
+import { invariant } from "../vendor/es-toolkit.ts";
+import * as z from "../vendor/zod.ts";
+import { analyse } from "../lib/pipeline/analyse.ts";
+import type { Review } from "../lib/board/review.ts";
 import { testParse } from "./parser.ts";
+import { valueOf } from "./result.ts";
+
+const SAVED = z.object({ pull: z.record(z.string(), z.unknown()), files: z.array(z.unknown()), raw: z.optional(z.record(z.string(), z.string())) });
+/** The fields of a saved PR that tests read. */
+const PULL = z.object({ html_url: z.string(), body: z.nullable(z.string()), head: z.object({ sha: z.string(), repo: z.object({ full_name: z.string() }) }) });
 
 /**
- * A PR saved from GitHub, by its file in lib/fixtures or its absolute path: `pull` and `files` as the API answers
- * them, and `raw`, every file the read tier fetches that answers, by path. A path not in `raw` is a 404.
+ * A PR saved from GitHub, by its file in test/fixtures or its absolute path: `pull` and `files` as the API answers
+ * them, and `raw`, every file the read tier fetches that answers, by path. A path not in `raw` is a 404. `pull` keeps
+ * every field GitHub gave, so a test can serve it again whole.
  */
-export const readSaved = (file: string) => JSON.parse(readFileSync(file.startsWith("/") ? file : join(import.meta.dirname, "../lib/fixtures", file), "utf8"));
+export const readSaved = (file: string) => {
+    const saved = SAVED.parse(JSON.parse(readFileSync(file.startsWith("/") ? file : join(import.meta.dirname, "fixtures", file), "utf8")));
+    return { pull: { ...PULL.parse(saved.pull), ...saved.pull }, files: saved.files, raw: saved.raw ?? {} };
+};
 
-const load = (json: any, ref: PrRef) => {
-    const pr: PrInfo = {
-        ref,
-        url: json.pull.html_url,
-        title: json.pull.title,
-        body: json.pull.body ?? "",
-        author: json.pull.user.login,
-        state: json.pull.merged ? "merged" : json.pull.state === "closed" ? "closed" : "open",
-        headSha: json.pull.head.sha,
-        headRepo: json.pull.head.repo.full_name,
-        additions: json.pull.additions,
-        deletions: json.pull.deletions,
-        changedFiles: json.pull.changed_files,
-    };
-    const files: PrFile[] = json.files.map((f: any) => ({
-        path: f.filename,
-        ...(f.previous_filename ? { previousPath: f.previous_filename } : {}),
-        status: f.status,
-        additions: f.additions,
-        deletions: f.deletions,
-        ...(f.patch !== undefined ? { patch: f.patch } : {}),
-    }));
-    const raw = new Map<string, string>(Object.entries(json.raw ?? {}));
-    return { pr, files, raw, json };
+type Saved = ReturnType<typeof readSaved>;
+
+/** A saved PR as the GitHub client reads it: its PR and file list through the client's own mapping (`github/answers.ts`). */
+const load = (saved: Saved, ref: PrRef) => {
+    const pr = prInfoOf(saved.pull, ref);
+    invariant(pr, `not a PR as GitHub answers one: ${ref.owner}/${ref.name}#${ref.number}`);
+    return { pr, files: filesOf(saved.files), raw: new Map(Object.entries(saved.raw)) };
 };
 
 export type SavedPr = { pr: PrInfo; files: readonly PrFile[]; raw: ReadonlyMap<string, string> };
 
-/** The review PR Blackboard builds for a saved pull request, its files read from `raw`. */
-export const reviewOf = async (saved: SavedPr): Promise<Review> => (await analyse(saved.pr, saved.files, async (path) => saved.raw.get(path) ?? null, testParse)).review;
+/** The review built for a saved PR, its files read from `raw`. */
+export const reviewOf = async (saved: SavedPr): Promise<Review> => (await valueOf(analyse(saved.pr, saved.files, async (path) => saved.raw.get(path) ?? null, testParse))).review;
 
-/** honojs/hono#5513, saved from GitHub with the files its board reads. */
-export const honoFixture = () => load(readSaved("hono-5513.json"), { owner: "honojs", repo: "hono", number: 5513 });
+export const honoFixture = () => load(readSaved("hono-5513.json"), { owner: "honojs", name: "hono", number: 5513 });
 
 /** excalidraw/excalidraw#12237: 31 changed declarations in one thread, the stress case for strings and Markdown. */
-export const excalidrawFixture = () => load(readSaved("excalidraw-12237.json"), { owner: "excalidraw", repo: "excalidraw", number: 12237 });
+export const excalidrawFixture = () => load(readSaved("excalidraw-12237.json"), { owner: "excalidraw", name: "excalidraw", number: 12237 });
 
 /** Any PR saved in the fixtures' shape, by its file's absolute path: for previewing a board before it becomes a fixture. */
 export const savedPr = (path: string) => {
-    const json = readSaved(path);
-    const [, owner, repo, number] = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(json.pull.html_url)!;
-    return load(json, { owner, repo, number: Number(number) });
+    const saved = readSaved(path);
+    const ref = parsePrUrl(saved.pull.html_url);
+    invariant(ref, `${path} holds no PR link`);
+    return load(saved, ref);
 };

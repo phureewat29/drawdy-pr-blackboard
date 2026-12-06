@@ -1,8 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PINS } from "../driver/grammars.ts";
+import { PINS } from "../driver/parser/grammars.ts";
+import type { Fetch } from "../lib/github/github.ts";
 import { readSaved } from "./fixture.ts";
 import { WASM } from "./parser.ts";
+
+/** Serves the code's requests from `fake`: the driver sends a URL, plain headers and a text body, as `Fetch` types them. */
+export const serveFetch = (fake: Fetch): void => {
+    globalThis.fetch = async (input, init) =>
+        fake(input instanceof Request ? input.url : input.toString(), {
+            headers: init?.headers instanceof Headers || Array.isArray(init?.headers) ? undefined : init?.headers,
+            body: typeof init?.body === "string" ? init.body : undefined,
+        });
+};
 
 /**
  * GitHub and jsDelivr for a PR saved in the fixtures' shape (`readSaved`): the API's two answers,
@@ -13,7 +23,7 @@ export const fakeFetch = (file: string) => {
     const saved = readSaved(file);
     const requests: string[] = [];
     const raw = `https://raw.githubusercontent.com/${saved.pull.head.repo.full_name}/${saved.pull.head.sha}/`;
-    const wasm = new Map(Object.entries(PINS).map(([name, pin]) => [pin.url as string, join(import.meta.dirname, "../../node_modules", WASM[name as keyof typeof WASM])]));
+    const wasm = new Map(Object.entries(PINS).map(([name, pin]) => [pin.url, join(import.meta.dirname, "../../node_modules", WASM[name])]));
     const fetch = async (url: string): Promise<Response> => {
         requests.push(url);
         if (url.startsWith(raw)) {
