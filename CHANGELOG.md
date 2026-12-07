@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.1
+
+- With a fine-grained token, the start view lists an organization's private
+  repositories too, not only public ones. A repository GitHub has disabled is
+  left out.
+- Paste a link to any page of a repository, or its clone address, into the
+  field to open it. A repository in your list opens under its name on GitHub,
+  whatever case you typed.
+- Cards fill their frame again under Drawdy's new drag bar: the last row,
+  usually View full file, shows, and Read all and View full file open from
+  the row you click. On boards pinned before, clicks find the right row too.
+- After Click to interact, a card hands the pointer back to the board, so its
+  rows keep working.
+- The manifest lists the only places PR Blackboard connects to: GitHub's
+  API, GitHub's raw files and jsDelivr. Drawdy shows them when you install
+  and blocks any other request.
+
 ## 1.4.0
 
 - Open PRs from private repositories with a fine-grained, read-only GitHub
