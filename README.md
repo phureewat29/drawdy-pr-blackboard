@@ -12,7 +12,7 @@ reaches, and from every test to the code it covers. The board reads left to
 right, from where the change starts to the code it calls, so you can walk
 through a big PR one card at a time.
 
-![elysiajs/elysia#1734 on the board: step through it card by card, follow its calls from the panel, then paste the PR link and watch the board build](https://raw.githubusercontent.com/phureewat29/drawdy-pr-blackboard/main/.github/assets/demo.gif)
+<p align="center"><img src="https://raw.githubusercontent.com/phureewat29/drawdy-pr-blackboard/main/.github/assets/demo.gif" width="480" alt="elysiajs/elysia#1734 on the board: step through it card by card, follow its calls from the panel, then paste the PR link and watch the board build" /></p>
 
 ## Why a board
 
