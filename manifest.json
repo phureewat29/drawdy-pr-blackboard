@@ -5,5 +5,6 @@
     "description": "Big PRs are hard to follow file by file. PR Blackboard lays a GitHub PR out as one Drawdy board.",
     "icon": ".github/assets/icon-256.png",
     "main": "main.js",
-    "permissions": ["dom", "scene", "storage", "secure-key-store"]
+    "permissions": ["dom", "scene", "storage", "secure-key-store"],
+    "network": ["https://api.github.com/", "https://raw.githubusercontent.com/", "https://cdn.jsdelivr.net/npm/"]
 }

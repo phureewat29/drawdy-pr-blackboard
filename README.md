@@ -181,7 +181,8 @@ PR Blackboard reads the PR and its files from GitHub and downloads the
 language parsers from jsDelivr. With a token saved, it also asks GitHub for
 the repositories the token can read and their PRs. Each parser must match a
 pinned SHA-256 hash before it runs. Apart from those requests it sends
-nothing, and it has no account or tracking.
+nothing, and it has no account or tracking. Its manifest declares those
+three places, and Drawdy blocks any request to anywhere else.
 
 Your GitHub token is encrypted in Drawdy's key store and goes to
 `api.github.com` only: see [How your token is kept](#how-your-token-is-kept).

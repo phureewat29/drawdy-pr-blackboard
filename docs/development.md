@@ -185,6 +185,11 @@ patterns, such as `fetch(`, `eval(` and `new Function(`. PR Blackboard's
 bundle has one: `fetchGithubOrJsdelivr`, the network function. `npm run
 check` runs the same scan and fails on any other flag.
 
+`manifest.json`'s `network` lists the prefixes that function allows (a test
+keeps the two equal). Drawdy holds the extension to them through its
+sandbox's Content-Security-Policy, and the review shows the `fetch` flag as
+declared instead of as a warning.
+
 ## The icon
 
 `npm run icon -- <512px.png> <256px.png> <64px.png>` writes the 512 px master
