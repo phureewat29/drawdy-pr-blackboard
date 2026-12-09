@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.5.0
+
+- One View file replaces Read all and View full file. It shows the whole
+  file at the PR's latest commit with the PR's changes inline, each deleted
+  line where it stood, the way GitHub shows an expanded diff. A file it can't
+  show whole falls back to the card's own diff and says why.
+- View file opens full screen: the camera brings the pane's top under the
+  toolbar, and the pane runs to the bottom of the screen.
+- A card's file sits on its own line under the card's name, and the file's
+  name always shows, however long the path.
+- When two cards have the same name, each adds the name of the code it sits
+  in, such as `Primary.play()` and `Loading.play()`, in every language PR
+  Blackboard reads.
+- A file's cards sit together where the calls allow. A card outside every
+  call chain goes under a chain made only of its file's code, and the bottom
+  row goes file by file. When all of a file's cards sit together, a thin
+  frame holds them under the file's path.
+
 ## 1.4.1
 
 - With a fine-grained token, the start view lists an organization's private
