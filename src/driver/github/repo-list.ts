@@ -1,4 +1,5 @@
 import type { Github, GithubFailure, RepoSummary } from "../../lib/github/github.ts";
+import { sameRepo } from "../../lib/github/pr-ref.ts";
 import type { AccessView, Annotation, RepoList } from "../../shared/protocol.ts";
 import { DONE } from "../report/failure.ts";
 import { extended, isFresh, keptOf, pageOf, pagesOf, retried, type Listed, type Pages, type Retry } from "./pages.ts";
@@ -6,9 +7,6 @@ import { NO_PR_READ } from "../report/words.ts";
 
 /** The start view's list: a failure, or its pages once the first has come. */
 type Listing = Retry & { at: number; failure: Annotation | null; pages: Pages<RepoSummary> | null };
-
-/** GitHub's owner and repository names ignore case. */
-export const sameRepo = (r: { owner: string; name: string }, owner: string, name: string): boolean => r.owner.toLowerCase() === owner.toLowerCase() && r.name.toLowerCase() === name.toLowerCase();
 
 type RepoListDeps = { github: Pick<Github, "repos">; access: () => AccessView; changed: () => void; now: () => number; failureOf: (failure: GithubFailure) => Annotation };
 

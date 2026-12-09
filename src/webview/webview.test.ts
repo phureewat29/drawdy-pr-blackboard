@@ -280,6 +280,21 @@ describe("start", () => {
         ]);
     });
 
+    it("opens a link to any page of a listed repository by its name on GitHub, whatever case was typed", () => {
+        show(start({ repos: ready([repo("zentryHQ", "drawdy", true, 6), ...REPOS]) }));
+        type("https://github.com/ZENTRYHQ/Drawdy/pulls?q=is%3Aopen");
+        expect([words($("list-label")), words(rows()[0])]).toEqual(["Repository", "Open zentryHQ/drawdy"]);
+        press("Enter");
+        // One the list doesn't hold opens as typed: GitHub reads names in any case.
+        type("git@github.com:other-org/Tools.git");
+        expect(words(rows()[0])).toBe("Open other-org/Tools");
+        press("Enter");
+        expect(sent()).toEqual([
+            { type: "repo", owner: "zentryHQ", name: "drawdy" },
+            { type: "repo", owner: "other-org", name: "Tools" },
+        ]);
+    });
+
     it("shows a list's state in its place: loading, out of reach, no repositories, or counts the token can't read", () => {
         show(start({ repos: { status: "loading" } }));
         expect([words($("list-label")), document.querySelector("[aria-busy=true]")?.querySelectorAll(".sk-row").length]).toEqual(["Repositories Open PRs", 9]);

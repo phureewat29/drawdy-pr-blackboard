@@ -4,7 +4,7 @@ import { segments } from "../../lib/render/segments.ts";
 import type { Annotation, PrList, PrRow, RepoPage } from "../../shared/protocol.ts";
 import { DONE } from "../report/failure.ts";
 import { extended, isFresh, keptOf, pageOf, pagesOf, retried, type Listed, type Pages, type Retry } from "./pages.ts";
-import { sameRepo } from "./repo-list.ts";
+import { sameRepo } from "../../lib/github/pr-ref.ts";
 import { ago } from "../report/when.ts";
 
 /** Closed rows a fetch should bring to show before the driver waits for Show more. */

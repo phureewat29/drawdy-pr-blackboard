@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@jest/globals";
-import { parsePrUrl, parseRepoUrl, prKey } from "./pr-ref.ts";
+import { parsePrUrl, parseRepoUrl, prKey, sameRepo } from "./pr-ref.ts";
 
 describe("parsePrUrl", () => {
     it.each([
@@ -23,11 +23,37 @@ describe("parsePrUrl", () => {
 });
 
 describe("parseRepoUrl", () => {
-    it.each(["acme/billing", "github.com/acme/billing", "https://www.github.com/acme/billing/", " https://github.com/acme/billing.git "])("reads %s", (text) => {
+    it.each([
+        "acme/billing",
+        "github.com/acme/billing",
+        "https://www.github.com/acme/billing/",
+        " https://github.com/acme/billing.git ",
+        "https://github.com/acme/billing/pulls",
+        "https://github.com/acme/billing/tree/main/src/app.ts",
+        "https://github.com/acme/billing/issues/12",
+        "https://github.com/acme/billing?tab=readme-ov-file",
+        "https://github.com/acme/billing#readme",
+        "git@github.com:acme/billing.git",
+        "ssh://git@github.com/acme/billing.git",
+    ])("reads %s", (text) => {
         expect(parseRepoUrl(text)).toEqual({ owner: "acme", name: "billing" });
     });
 
-    it.each(["acme", "acme/billing/pulls", "https://gitlab.com/acme/billing", "acme/billing#12", ""])("rejects %s", (text) => {
-        expect(parseRepoUrl(text)).toBeNull();
+    it("keeps GitHub's case", () => {
+        expect(parseRepoUrl("https://github.com/zentryHQ/Drawdy-App/pulls")).toEqual({ owner: "zentryHQ", name: "Drawdy-App" });
+    });
+
+    it.each(["acme", "acme/billing/pulls", "https://gitlab.com/acme/billing", "acme/billing#12", "github.com/acme", "https://github.com/orgs/acme/repositories", "https://github.com/settings/tokens", "acme/.git", ""])(
+        "rejects %s",
+        (text) => {
+            expect(parseRepoUrl(text)).toBeNull();
+        }
+    );
+});
+
+describe("sameRepo", () => {
+    it("matches names whatever the case, as GitHub does", () => {
+        expect(sameRepo({ owner: "zentryHQ", name: "drawdy" }, "zentryhq", "Drawdy")).toBe(true);
+        expect(sameRepo({ owner: "zentryHQ", name: "drawdy" }, "zentryhq", "xoxona")).toBe(false);
     });
 });

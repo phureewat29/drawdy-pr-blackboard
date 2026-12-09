@@ -395,7 +395,9 @@ a PR loads cancels the open, and nothing is pinned.
   only the driver decides what is a GitHub PR. Without a token the list shows
   the examples (`driver/panel/examples.ts`), whose titles ship in the bundle,
   so the start view costs no GitHub request. With one, it lists the
-  repositories the token reads, and the field finds them by name. The footer
+  repositories the token reads, and the field finds them by name, or opens
+  one from a link to any of its pages or its clone address, under its name
+  on GitHub when the list holds it. The footer
   shows the token's state, warns when GitHub requests run low, and opens the
   token view.
   There is no list of recently opened PRs.

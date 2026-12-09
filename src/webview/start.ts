@@ -9,6 +9,7 @@ import { enterKey, label, list, listError, listState, moreRow, row, skeleton, ta
 import { failureMark, fixActions, fixWords, keyStoreWords, notice, type Tone } from "./notices.ts";
 import { title } from "./pr.ts";
 import { TOKENS_URL } from "./token.ts";
+import { sameRepo } from "../lib/github/pr-ref.ts";
 import { filterWords, readTyped, type Typed } from "./typed.ts";
 import { errorShown, type Ui } from "./ui.ts";
 
@@ -84,14 +85,15 @@ const repositories = (repos: RepoList, access: AccessView, typed: Typed, line: C
         repos.status === "ready" &&
         repos.notice &&
         h("div", { class: "notice-wrap", "data-key": "notice" }, notice("bad", "circle-x", [h("p", { class: "nt" }, repos.notice.title), h("p", {}, fixWords(repos.notice.detail, repos.notice.fix))], fixActions(repos.notice, access, act("reload"))));
-    return [head, typedOpens(typed, line) ?? repoList(repos, access, typed, line)];
+    return [head, typedOpens(typed, repos.status === "ready" ? repos.rows : [], line) ?? repoList(repos, access, typed, line)];
 };
 
-// A typed PR link or repository opens from a row of its own, whatever state the list is in.
-const typedOpens = (typed: Typed, line: Child): Child[] | null => {
+// A typed PR link or repository opens from a row of its own, whatever state the list is in; a listed repository by its name on GitHub.
+const typedOpens = (typed: Typed, listed: readonly RepoRow[], line: Child): Child[] | null => {
     if (typed.kind === "pr") return [label("PR link"), line, h("div", { class: "scroll" }, list(typedRow("git-pull-request", `Open ${typed.label}`, act("open", typed.label))))];
     if (typed.kind !== "repo") return null;
-    const name = `${typed.owner}/${typed.name}`;
+    const repo = listed.find((r) => sameRepo(r, typed.owner, typed.name)) ?? typed;
+    const name = `${repo.owner}/${repo.name}`;
     return [label("Repository"), line, h("div", { class: "scroll" }, list(typedRow("book-marked", `Open ${name}`, act("repo", name))))];
 };
 
