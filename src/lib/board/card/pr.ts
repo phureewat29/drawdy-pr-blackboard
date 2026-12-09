@@ -8,7 +8,7 @@ import { STATE_COLOURS } from "../palette.ts";
 import { segments } from "../../render/segments.ts";
 import { count, plural } from "../../core/text.ts";
 import { CARD } from "./grid.ts";
-import { cardCss, page } from "./html.ts";
+import { BOARD_CARD_SCRIPT, cardCss, page } from "./html.ts";
 
 /**
  * In px. `titleChar`: about how wide a character of the 20 px title runs. `meta`: from the title to the meta line's
@@ -80,5 +80,5 @@ export const prCardHtml = (review: PrCardInput): string => {
 .desc { max-height: ${m.estimate}px; overflow: hidden; }
 `;
     const description = m.estimate > 0 ? `<hr class="rule"><div class="desc"><div class="md">${markdownHtml(m.tokens, "card")}</div></div>` : "";
-    return page(css, `${prHeader(review)}<main>${prLead(review, m.titleLines)}${description}</main>`);
+    return page(css, `${prHeader(review)}<main>${prLead(review, m.titleLines)}${description}</main>`, { script: BOARD_CARD_SCRIPT });
 };

@@ -152,6 +152,7 @@ works around it, and the host change that would lift it.
 |---|---|---|
 | A driver can't register an element type; a `component` (a DOM schema, which may hold an iframe) is saved, synced and follows pan and zoom | Draws cards as components | |
 | A component's iframe can't message its driver; clicks reach the driver as `scene:click` with canvas coordinates | Keeps cards inert, on a fixed row grid | Messages between a component's iframe and its driver: line clicks, folding and hover inside a card |
+| Drawdy tops every board iframe with a 28 px drag bar inside its frame, and gives it the pointer after Click to interact | Lifts each card's frame by the bar, which the card's box clips, and has the card post `drawdy:iframe-escape` when it gets focus; marks such cards `lifted`, and reads clicks on older cards 28 px lower | A schema flag for an iframe that never takes the pointer |
 | GraphQL's `viewer.repositories` leaves out an organization's private repositories for a fine-grained token | Lists repositories from REST's `/user/repos`, and asks GraphQL only for their open counts | |
 | `update-drawdy-elements` can't set a component's `schema` | Never updates a card in place | `schema` in `update-drawdy-elements`: fold a card in one undo step |
 | `update-drawdy-elements` can't set an arrow's points or bends, and a drag moves only a string's bound ends | Puts labels by an inner bend; a card dragged far kinks its strings | Setting `points` in the drag's own undo step |

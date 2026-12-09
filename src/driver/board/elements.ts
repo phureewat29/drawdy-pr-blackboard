@@ -32,6 +32,8 @@ const boardMark = z.discriminatedUnion("part", [
         folds: z.optional(z.array(z.tuple([z.number(), z.number()]))),
         /** On a code card: the top of its `View full file` row, when it has one. */
         full: z.optional(z.number()),
+        /** Its frame drawn over Drawdy's drag bar; a card from before shows its rows `DRAWDY_DRAG_BAR` lower. */
+        lifted: z.optional(z.literal(true)),
     }),
     /** A string, by its link's id: the link's kind, both cards, and its colour as pinned (an index into `STRING_COLOURS`), so the panel names the link in it. */
     z.object({ ...STAMP, part: z.literal("link"), link: z.string(), kind: z.enum(LINK_KINDS), from: z.string(), to: z.string(), colour: z.optional(z.number()) }),
@@ -56,20 +58,36 @@ const clickRows = (card: CardModel): Pick<CardMark, "folds" | "full"> => {
     return { folds: foldsOf(card), ...(full !== null ? { full } : {}) };
 };
 
-/** A component holding a page of HTML, framed like a card; a dashed frame is drawn by the page itself. */
-const componentSchema = (html: string, width: number, height: number, framed: boolean): DomElementSchema => ({
-    type: "box",
-    styles: {
-        width: [width, "px"],
-        height: [height, "px"],
-        borderRadius: [12, "px"],
-        overflow: "hidden",
-        borderWidth: [framed ? 1 : 0, "px"],
-        borderType: "solid",
-        borderColor: "rgba(127, 127, 127, 0.35)",
-    },
-    children: [{ type: "iframe", child: { srcDoc: html }, styles: { width: [100, "%"], height: [100, "%"], borderWidth: [0, "px"] } }],
-});
+/** Drawdy tops every board iframe with a drag bar this tall (its `h-7`), above the page and in the same frame. */
+export const DRAWDY_DRAG_BAR = 28;
+
+/**
+ * A component holding a page of HTML, framed like a card; a dashed frame is drawn by the page itself. The iframe's
+ * frame is lifted by Drawdy's drag bar, so the box clips the bar and the page fills the card, its rows where the
+ * board's click grid has them.
+ */
+const componentSchema = (html: string, width: number, height: number, framed: boolean): DomElementSchema => {
+    const border = framed ? 1 : 0;
+    return {
+        type: "box",
+        styles: {
+            width: [width, "px"],
+            height: [height, "px"],
+            borderRadius: [12, "px"],
+            overflow: "hidden",
+            borderWidth: [border, "px"],
+            borderType: "solid",
+            borderColor: "rgba(127, 127, 127, 0.35)",
+        },
+        children: [
+            {
+                type: "iframe",
+                child: { srcDoc: html },
+                styles: { width: [100, "%"], height: [height - 2 * border + DRAWDY_DRAG_BAR, "px"], transform: `translateY(-${DRAWDY_DRAG_BAR}px)`, borderWidth: [0, "px"] },
+            },
+        ],
+    };
+};
 
 const point = (p: { x: number; y: number }): [number, number] => [Math.round(p.x * 10) / 10, Math.round(p.y * 10) / 10];
 
@@ -101,6 +119,7 @@ export const reviewElements = (review: Review, plan: BoardPlan, newId: () => str
                     name: pin.name,
                     width: rect.width,
                     height: rect.height,
+                    lifted: true,
                     ...(pr ? {} : clickRows(getOrThrow(plan.cards, id))),
                 } satisfies BoardMark,
             },

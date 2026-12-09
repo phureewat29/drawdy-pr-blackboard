@@ -281,6 +281,8 @@ string stays.
 - Cards are inert HTML on a fixed row grid: their iframes can't report a
   click, so clicks arrive as `scene:click` with canvas coordinates and map
   back to rows. A card holds no link, since a driver can't open a page.
+  Drawdy's drag bar stays out of sight, above the card's top edge, and a card
+  given the pointer by Click to interact hands it straight back.
 - **Theme.** Each card's page carries both themes and picks one by
   `prefers-color-scheme`. In an iframe that follows the frame's
   `color-scheme`, which Drawdy sets with its theme, so every reader sees the

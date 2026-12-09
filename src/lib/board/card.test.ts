@@ -5,6 +5,7 @@ import { excalidrawFixture, honoFixture, reviewOf } from "../../test/fixture.ts"
 import { twoThreads } from "../../test/synthetic.ts";
 import { cardHtml, foldAt, foldsOf, fullFileRow, linkGroups, pinCard, prCard, prCardHtml, readAllOf, unpinnedText } from "./card.ts";
 import { CARD, headerName, type Row } from "./card/grid.ts";
+import { BOARD_CARD_SCRIPT } from "./card/html.ts";
 import { changedStretches } from "./card/lines.ts";
 import { declarationRows } from "./card/rows.ts";
 import { isDeclaration, type CodePin, type DeclarationPin } from "./review.ts";
@@ -252,7 +253,7 @@ describe("View full file", () => {
             });
         expect(ends).toEqual(ends.map(([name]) => [name, { kind: "full" }, true]));
         const html = cardHtml(card("compose()"), pin("compose()"));
-        expect(html).toMatch(/<div class="fold full"><svg class="icon" [^>]+>(<path [^>]+\/>){4}<\/svg> <span class="ra">View full file<\/span><\/div><\/div><\/body>/);
+        expect(html).toMatch(/<div class="fold full"><svg class="icon" [^>]+>(<path [^>]+\/>){4}<\/svg> <span class="ra">View full file<\/span><\/div><\/div><script>/);
         expect(cardHtml(card("compose.test.ts"), pin("compose.test.ts"))).toContain('<div class="fold full cases">');
     });
 
@@ -295,7 +296,20 @@ describe("PR card", () => {
         expect(html).toContain("usualoma · 4 files · ");
         expect(html).toContain('<div class="md"><p>A value thrown from a handler or middleware that is not an <code>Error</code> instance');
         expect(html).not.toContain("not pinned");
-        expect(html).not.toContain("<script");
+        // The one script is the card's own, which hands Drawdy's pointer back; the description brings none.
+        expect(html.split("<script").length - 1).toBe(1);
+        expect(html).toContain(`<script>${BOARD_CARD_SCRIPT}</script></body>`);
+    });
+
+    it("hands the pointer back when a reader clicks into a card, as every board card does", () => {
+        const posted: unknown[] = [];
+        const listeners = new Map<string, () => void>();
+        const run = new Function("parent", "addEventListener", BOARD_CARD_SCRIPT);
+        run({ postMessage: (message: unknown, origin: string) => posted.push([message, origin]) }, (type: string, listener: () => void) => listeners.set(type, listener));
+        expect([...listeners.keys()]).toEqual(["focus", "pointerdown"]);
+        listeners.get("focus")?.();
+        expect(posted).toEqual([[{ type: "drawdy:iframe-escape" }, "*"]]);
+        expect(cardHtml(card("compose()"), pin("compose()"))).toContain(`<script>${BOARD_CARD_SCRIPT}</script></body>`);
     });
 
     it("is 640 wide and shows hono's whole description, its height the whole estimate: no fold row, Read all or fade", () => {

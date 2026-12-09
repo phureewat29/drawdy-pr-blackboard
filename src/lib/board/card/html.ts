@@ -119,6 +119,19 @@ export const rowsHtml = (rows: readonly Row[], look: RowLook, focusAt: number | 
     return `<div class="${look.plain ? "plain" : ""}">${rows.map((r) => rowHtml(r, { ...look, cases, focus: r.kind === "line" && r.line.at === focusAt })).join("")}</div>`;
 };
 
+/**
+ * Runs inside a board card, from its own text. Drawdy hands a board iframe the pointer once a reader clicks into it
+ * ("Click to interact"), which would keep their clicks from the board, where a card's rows open Read all and View full
+ * file. A card hands the pointer straight back with Drawdy's escape message.
+ */
+const handBackScript = () => {
+    const back = () => parent.postMessage({ type: "drawdy:iframe-escape" }, "*");
+    addEventListener("focus", back);
+    addEventListener("pointerdown", back, true);
+};
+
+export const BOARD_CARD_SCRIPT = `(${handBackScript.toString()})();`;
+
 export const page = (css: string, body: string, { script = "", bodyClass = "" } = {}): string =>
     `<!doctype html><html><head><meta charset="utf-8"><style>${themeVars()}${BASE_CSS}${css}</style></head><body${bodyClass ? ` class="${bodyClass}"` : ""}>${body}${script ? `<script>${script}</script>` : ""}</body></html>`;
 
@@ -143,5 +156,5 @@ export const headerHtml = (pin: Pin, name = pin.name): string => {
 
 export const cardHtml = (card: CardModel, pin: Pin): string => {
     const plain = pin.kind === "context";
-    return page(cardCss(), headerHtml(pin, headerName(pin, card.width)) + rowsHtml(card.rows, { plain }), { bodyClass: plain ? "context" : "" });
+    return page(cardCss(), headerHtml(pin, headerName(pin, card.width)) + rowsHtml(card.rows, { plain }), { bodyClass: plain ? "context" : "", script: BOARD_CARD_SCRIPT });
 };

@@ -6,7 +6,7 @@ import type { Point } from "../../lib/core/geometry.ts";
 import { ok, type Result } from "../../lib/core/result.ts";
 import { markedAmong, type Clicked, type Index } from "./board.ts";
 import type { Ddp } from "../host/ddp.ts";
-import { isCardMark, type CardMark } from "./elements.ts";
+import { DRAWDY_DRAG_BAR, isCardMark, type CardMark } from "./elements.ts";
 import { DONE, type Done, type Failure, type Refused } from "../report/failure.ts";
 import type { Panes } from "./panes.ts";
 import type { Popover } from "./popover.ts";
@@ -31,8 +31,11 @@ const onCard = (c: Clicked): c is OnCard => isCardMark(c.mark);
 
 type ClickDeps = { ddp: Ddp; popover: Pick<Popover, "close">; panes: Pick<Panes, "readAll" | "fullFile">; place: ClickPlace };
 
-/** How far down a clicked card a point is, in the card's own units: a resized card scales, it does not reflow. */
-const localY = (c: OnCard, y: number): number => (y - c.rect.y) * ((c.mark.height ?? c.rect.height) / (c.rect.height || 1));
+/**
+ * How far down a clicked card's page a point is, in the card's own units: a resized card scales, it does not reflow. A
+ * card from before its frame was lifted shows its page below Drawdy's drag bar.
+ */
+const localY = (c: OnCard, y: number): number => (y - c.rect.y) * ((c.mark.height ?? c.rect.height) / (c.rect.height || 1)) - (c.mark.lifted ? 0 : DRAWDY_DRAG_BAR);
 
 /** Follows a click: false when no clicked element is PR Blackboard's. */
 export const createClicks = ({ ddp, popover, panes, place }: ClickDeps): ((ids: readonly string[], at: Point) => Promise<Result<boolean, Failure>>) => {

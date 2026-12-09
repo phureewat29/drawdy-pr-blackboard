@@ -5,7 +5,7 @@ import { excalidrawFixture, honoFixture, reviewOf } from "../../test/fixture.ts"
 import { present } from "../../test/result.ts";
 import { idsFrom, loaded } from "../../test/suite.ts";
 import { crowded, mixedWidths, twoThreads } from "../../test/synthetic.ts";
-import { reviewElements } from "./elements.ts";
+import { DRAWDY_DRAG_BAR, isCardMark, markOf, reviewElements } from "./elements.ts";
 
 describe.each([
     ["hono#5513", () => reviewOf(honoFixture())],
@@ -40,5 +40,27 @@ describe.each([
         expect(elements.every((e) => e.type === "component" || e.type === "arrow" || e.type === "text")).toBe(true);
         // Nothing is grouped: a click on a card selects that card alone.
         expect(elements.every((e) => !("groupId" in e))).toBe(true);
+    });
+});
+
+describe("a card's component", () => {
+    const review = loaded(() => reviewOf(honoFixture()));
+
+    it("lifts its page's frame over Drawdy's drag bar, which the card's box clips, so the page fills the card where the click grid has its rows", () => {
+        const elements = reviewElements(review(), planBoard(review()), idsFrom("e"));
+        const cards = elements.flatMap((e) => (e.type === "component" ? [e] : []));
+        expect(cards.length).toBeGreaterThan(0);
+        const framesOf = cards.map((e) => {
+            const box = e.schema;
+            const frame = "children" in box ? box.children?.[0] : undefined;
+            const border = box.styles?.borderWidth?.[0] ?? 0;
+            return [box.styles?.overflow, frame?.type, frame?.styles?.height, frame?.styles?.transform, e.height, border];
+        });
+        expect(framesOf).toEqual(framesOf.map(([, , , , height, border]) => ["hidden", "iframe", [Number(height) - 2 * Number(border) + DRAWDY_DRAG_BAR, "px"], `translateY(-${DRAWDY_DRAG_BAR}px)`, height, border]));
+        const lifted = cards.map((e) => {
+            const mark = markOf(e.meta);
+            return mark !== null && isCardMark(mark) && mark.lifted === true;
+        });
+        expect(lifted).toEqual(cards.map(() => true));
     });
 });

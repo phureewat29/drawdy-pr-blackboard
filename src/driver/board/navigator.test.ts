@@ -1,5 +1,5 @@
 import { describe, expect, it, jest } from "@jest/globals";
-import type { DomElementSchema } from "@drawdy/driver-protocol";
+import type { DomElementSchema, DrawdyElementSchema } from "@drawdy/driver-protocol";
 import { foldsOf } from "../../lib/board/card.ts";
 import { CARD, rowMiddle } from "../../lib/board/card/grid.ts";
 import { PALETTES } from "../../lib/board/palette.ts";
@@ -14,7 +14,7 @@ import { present } from "../../test/result.ts";
 import { gate, idsFrom, loaded } from "../../test/suite.ts";
 import { deferred } from "../../lib/core/promises.ts";
 import { invariant } from "../../vendor/es-toolkit.ts";
-import { isCardMark, reviewElements, type CardMark } from "./elements.ts";
+import { DRAWDY_DRAG_BAR, isCardMark, markOf, reviewElements, type CardMark } from "./elements.ts";
 import { boardIndexOf } from "./board.ts";
 import type { Handlers, RequestOf } from "../host/ddp.ts";
 import type { Failure } from "../report/failure.ts";
@@ -26,6 +26,14 @@ import { annotationOf, sentenceOf } from "../report/words.ts";
 
 const hono = loaded(() => reviewOf(honoFixture()));
 
+/** A card as versions before the lifted frame drew it: Drawdy shows its page below the drag bar. */
+const withoutLift = (e: DrawdyElementSchema): DrawdyElementSchema => {
+    const mark = markOf(e.meta);
+    if (mark === null || !isCardMark(mark)) return e;
+    const { lifted: _, ...before } = mark;
+    return { ...e, meta: { prBlackboard: before } };
+};
+
 /** Where the popover was put and what it showed: an open or a redraw. */
 type Placement = Pick<RequestOf<"command:dom:update-floating-element">, "position" | "schema">;
 
@@ -33,11 +41,11 @@ type Placement = Pick<RequestOf<"command:dom:update-floating-element">, "positio
  * hono#5513 pinned on a fake host. `panel` sets the board as the panel does, index and review; without it the
  * navigator starts from nothing, as after a reload or on a teammate's screen.
  */
-const setup = (options: { panel?: boolean; extra?: Handlers; load?: (key: string, at: string) => Promise<Review>; failure?: Failure; read?: ReadFile } = {}) => {
+const setup = (options: { panel?: boolean; extra?: Handlers; load?: (key: string, at: string) => Promise<Review>; failure?: Failure; read?: ReadFile; drawnBeforeLift?: boolean } = {}) => {
     const review = hono();
     const plan = shiftPlan(planBoard(review), { x: 1000, y: 500 });
     const host = fakeHost(undefined, options.extra);
-    const elements = reviewElements(review, plan, idsFrom("e"));
+    const elements = reviewElements(review, plan, idsFrom("e")).map((e) => (options.drawnBeforeLift ? withoutLift(e) : e));
     const { pinIds, linkIds } = idsOf(elements);
     host.add(...elements);
     const marked = () => host.marks();
@@ -365,6 +373,15 @@ describe("the board without the panel", () => {
         await clicking;
         await new Promise((done) => setTimeout(done, 20));
         expect(popover.shown()).toBeNull();
+    });
+
+    it("reads a click on a card drawn before its frame was lifted where Drawdy shows its rows, below the drag bar", async () => {
+        const { navigator, pinIds, pinNamed, card, plan, host, markAt } = setup({ drawnBeforeLift: true });
+        expect(markAt(present(pinIds.get(pinNamed("compose()")))).lifted).toBeUndefined();
+        const r = card("compose()");
+        const folds = foldsOf(present(plan.cards.get(pinNamed("compose()"))));
+        await navigator.click([present(pinIds.get(pinNamed("compose()")))], { x: r.x + 100, y: r.y + DRAWDY_DRAG_BAR + folds[0][0] + 10 });
+        expect(pages(host).at(-1)).toContain(`class="r focus ctx" data-at="${folds[0][1]}"`);
     });
 
     it("makes the PR card current on a click anywhere on it, and opens nothing: the card shows its whole description", async () => {
