@@ -221,7 +221,7 @@ describe("createGithub with the reader's token", () => {
     });
 });
 
-describe("a token's repositories and their PRs, from GitHub's GraphQL API", () => {
+describe("a token's repositories and their PRs", () => {
     type Posted = { url: string; method?: string; auth?: string; query: string; variables: Record<string, unknown> };
     const postedBody = z.object({ query: z.string(), variables: z.record(z.string(), z.unknown()) });
     const graphqlNet = (answer: (posted: Posted) => Response | Promise<Response>) => {
@@ -237,44 +237,74 @@ describe("a token's repositories and their PRs, from GitHub's GraphQL API", () =
     const json = (body: unknown, headers: Record<string, string> = {}, status = 200) => new Response(JSON.stringify(body), { status, headers });
     const squeeze = (query: string) => query.replace(/\s+/g, " ");
 
-    const repo = (name: string, isPrivate = false) => ({ id: `R_${name}`, name, owner: { login: "acme" }, isPrivate });
-    const repositories = (names: [string, number | null, boolean?][], next: string | null, total = names.length) => ({
-        data: {
-            viewer: {
-                repos: { totalCount: total, pageInfo: { hasNextPage: next !== null, endCursor: next ?? "end" }, nodes: names.map(([name, , isPrivate]) => repo(name, isPrivate)) },
-                // A count the token may not read takes its whole node with it: the field can't be null.
-                counts: { nodes: names.map(([name, open]) => (open === null ? null : { id: `R_${name}`, pullRequests: { totalCount: open } })) },
-            },
-        },
-        errors: names.flatMap(([, open], i) => (open === null ? [{ type: "FORBIDDEN", path: ["viewer", "counts", "nodes", i, "pullRequests"], message: "Resource not accessible by personal access token" }] : [])),
-    });
+    // A repository: its name, its open PRs (null where the token can't read them), whether it is private, and whether GitHub disabled it.
+    type Fake = [name: string, open: number | null, isPrivate?: boolean, disabled?: boolean];
+    const LIST = "https://api.github.com/user/repos?sort=pushed&affiliation=owner,collaborator,organization_member";
+    const idsShape = z.object({ ids: z.array(z.string()) });
 
-    it("lists the token's repositories most recently pushed first, 100 a page, each with its open PRs, in one POST with the token", async () => {
-        const net = graphqlNet((p) => json(p.variables.cursor === null ? repositories([["billing", 4, true], ["site", 0]], "c1", 3) : repositories([["status-page", 2]], null, 3)));
+    /** `/user/repos` over `all`, a page at a time with GitHub's Link header, and GraphQL's open counts by node id. */
+    const reposNet = (all: Fake[], answers: { list?: () => Response | Promise<Response>; counts?: () => Response | Promise<Response> } = {}) => {
+        const asked: { url: string; method?: string; auth?: string; ids?: string[] }[] = [];
+        const list = (url: URL) => {
+            const per = Number(url.searchParams.get("per_page"));
+            const page = Number(url.searchParams.get("page") ?? "1");
+            const last = Math.max(1, Math.ceil(all.length / per));
+            const link = (n: number, rel: string) => `<https://api.github.com/user/repos?per_page=${per}&sort=pushed&page=${n}>; rel="${rel}"`;
+            const links = [...(page > 1 ? [link(page - 1, "prev"), link(1, "first")] : []), ...(page < last ? [link(page + 1, "next"), link(last, "last")] : [])];
+            const rows = all.slice((page - 1) * per, page * per).map(([name, , isPrivate = false, disabled = false]) => ({ node_id: `R_${name}`, name, owner: { login: "acme" }, private: isPrivate, disabled }));
+            return json(rows, links.length > 0 ? { link: links.join(", ") } : {});
+        };
+        const counts = (ids: string[]) => {
+            const open = new Map(all.map(([name, n]) => [`R_${name}`, n]));
+            return json({
+                data: { nodes: ids.map((id) => (open.get(id) == null ? null : { id, pullRequests: { totalCount: open.get(id) } })) },
+                errors: ids.flatMap((id, i) => (open.get(id) == null ? [{ type: "FORBIDDEN", path: ["nodes", i, "pullRequests"], message: "Resource not accessible by personal access token" }] : [])),
+            });
+        };
+        const fetch: Fetch = async (url, init) => {
+            const auth = init?.headers?.Authorization;
+            if (init?.body === undefined) {
+                asked.push({ url, method: init?.method, auth });
+                return answers.list ? answers.list() : list(new URL(url));
+            }
+            const { query, variables } = postedBody.parse(JSON.parse(init.body));
+            const { ids } = idsShape.parse(variables);
+            asked.push({ url, method: init.method, auth, ids });
+            expect(squeeze(query)).toBe("query($ids: [ID!]!) { nodes(ids: $ids) { ... on Repository { id pullRequests(states: OPEN) { totalCount } } } }");
+            return answers.counts ? answers.counts() : counts(ids);
+        };
+        return { fetch, asked };
+    };
+
+    it("lists the token's repositories most recently pushed first, 100 a page, from REST, each with its open PRs from GraphQL", async () => {
+        const all: Fake[] = [["billing", 4, true], ["site", 0], ...Array.from({ length: 99 }, (_, i): Fake => [`repo-${i}`, 1])];
+        const net = reposNet(all);
         const github = createGithub(net.fetch, withToken("tok").auth);
         const first = await valueOf(github.repos(null));
-        expect(first).toEqual({
-            rows: [
-                { owner: "acme", name: "billing", private: true, open: 4 },
-                { owner: "acme", name: "site", private: false, open: 0 },
-            ],
-            total: 3,
-            cursor: "c1",
-        });
-        expect(await valueOf(github.repos("c1"))).toEqual({ rows: [{ owner: "acme", name: "status-page", private: false, open: 2 }], total: 3, cursor: null });
-        expect(net.posted.map((p) => [p.url, p.method, p.auth, p.variables])).toEqual([
-            ["https://api.github.com/graphql", "POST", "Bearer tok", { cursor: null }],
-            ["https://api.github.com/graphql", "POST", "Bearer tok", { cursor: "c1" }],
+        expect(first.rows.slice(0, 2)).toEqual([
+            { owner: "acme", name: "billing", private: true, open: 4 },
+            { owner: "acme", name: "site", private: false, open: 0 },
         ]);
-        const query = squeeze(net.posted[0].query);
-        expect(query).toContain(
-            "repositories(first: 100, after: $cursor, orderBy: {field: PUSHED_AT, direction: DESC}, affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER])"
+        expect([first.rows.length, first.total, first.cursor]).toEqual([100, 101, "2:0"]);
+        // A page with one after it asks for the count: at one repository a page, the last page's number.
+        expect(net.asked.map((a) => [a.url, a.method, a.auth, a.ids?.length])).toEqual(
+            expect.arrayContaining([
+                [`${LIST}&per_page=100&page=1`, undefined, "Bearer tok", undefined],
+                [`${LIST}&per_page=1`, undefined, "Bearer tok", undefined],
+                ["https://api.github.com/graphql", "POST", "Bearer tok", 100],
+            ])
         );
-        expect(query).toContain("pullRequests(states: OPEN) { totalCount }");
+        expect(net.asked).toHaveLength(3);
+        // The last page counts itself.
+        expect(await valueOf(github.repos("2:0"))).toEqual({ rows: [{ owner: "acme", name: "repo-98", private: false, open: 1 }], total: 101, cursor: null });
+        expect(net.asked.slice(3).map((a) => [a.url, a.ids])).toEqual([
+            [`${LIST}&per_page=100&page=2`, undefined],
+            ["https://api.github.com/graphql", ["R_repo-98"]],
+        ]);
     });
 
     it("keeps a repository whose PRs the token can't read, its open count null, without failing", async () => {
-        const net = graphqlNet(() => json(repositories([["billing", null, true], ["site", 3]], null)));
+        const net = reposNet([["billing", null, true], ["site", 3]]);
         expect(await valueOf(createGithub(net.fetch, withToken("tok").auth).repos(null))).toEqual({
             rows: [
                 { owner: "acme", name: "billing", private: true, open: null },
@@ -285,15 +315,48 @@ describe("a token's repositories and their PRs, from GitHub's GraphQL API", () =
         });
     });
 
-    it("asks nothing without a token, which GraphQL needs, and doesn't ask again without one GitHub refuses", async () => {
-        const none = graphqlNet(() => json({}));
+    it("leaves out a repository GitHub has disabled, which no one may read, and counts without it once the last page is in", async () => {
+        const all: Fake[] = [["blocked", 0, false, true], ...Array.from({ length: 100 }, (_, i): Fake => [`repo-${i}`, 1]), ["gone", 0, false, true]];
+        const net = reposNet(all);
+        const github = createGithub(net.fetch, withToken("tok").auth);
+        const first = await valueOf(github.repos(null));
+        expect([first.rows.length, first.rows.some((r) => r.name === "blocked"), first.total, first.cursor]).toEqual([99, false, 101, "2:1"]);
+        expect(net.asked.find((a) => a.ids)?.ids).not.toContain("R_blocked");
+        const last = await valueOf(github.repos(first.cursor));
+        expect([last.rows.map((r) => r.name), last.total, last.cursor]).toEqual([["repo-99"], 100, null]);
+    });
+
+    it("lists no repositories without asking GraphQL", async () => {
+        const net = reposNet([]);
+        expect(await valueOf(createGithub(net.fetch, withToken("tok").auth).repos(null))).toEqual({ rows: [], total: 0, cursor: null });
+        expect(net.asked).toHaveLength(1);
+    });
+
+    it("asks nothing without a token, which the list and GraphQL need, and doesn't ask again without one GitHub refuses", async () => {
+        const none = reposNet([["billing", 4]]);
         expect(await failureOf(createGithub(none.fetch).repos(null))).toEqual({ kind: "not-found", token: "none" });
-        expect(none.posted).toEqual([]);
-        const net = graphqlNet(() => json({ message: "Bad credentials" }, {}, 401));
+        expect(none.asked).toEqual([]);
+        const net = reposNet([], { list: () => json({ message: "Bad credentials" }, {}, 401) });
         const { auth, refused } = withToken("old");
-        expect(await failureOf(createGithub(net.fetch, auth).repoPrs("acme", "billing", { open: null }))).toEqual({ kind: "not-found", token: "refused" });
+        expect(await failureOf(createGithub(net.fetch, auth).repos(null))).toEqual({ kind: "not-found", token: "refused" });
         expect(refused).toEqual(["old"]);
-        expect(net.posted).toHaveLength(1);
+        expect(net.asked).toHaveLength(1);
+        const graph = graphqlNet(() => json({ message: "Bad credentials" }, {}, 401));
+        const again = withToken("old");
+        expect(await failureOf(createGithub(graph.fetch, again.auth).repoPrs("acme", "billing", { open: null }))).toEqual({ kind: "not-found", token: "refused" });
+        expect(again.refused).toEqual(["old"]);
+        expect(graph.posted).toHaveLength(1);
+    });
+
+    it.each([
+        ["a list from SSO", { list: () => json({}, { "x-github-sso": "required; url=https://github.com/orgs/acme/sso" }, 403) }, { kind: "no-access", sso: true }],
+        ["a list of another shape", { list: () => json({ message: "Moved" }) }, { kind: "unreadable" }],
+        ["a list that isn't JSON", { list: () => new Response("<!doctype html><title>Sign in to the Wi-Fi</title>") }, { kind: "network" }],
+        ["counts that are rate limited", { counts: () => json({ data: null, errors: [{ type: "RATE_LIMITED" }] }, { "x-ratelimit-reset": "1800000000" }) }, { kind: "rate-limited", resetAt: 1_800_000_000_000, token: "sent" }],
+        ["counts out of reach", { counts: () => Promise.reject(new TypeError("offline")) }, { kind: "network" }],
+        ["counts of another shape", { counts: () => json({ data: { viewer: null } }) }, { kind: "unreadable" }],
+    ])("fails the list on %s", async (_, answers, failure) => {
+        expect(await failureOf(createGithub(reposNet([["billing", 4]], answers).fetch, withToken("tok").auth).repos(null))).toEqual(failure);
     });
 
     it.each([
@@ -309,10 +372,10 @@ describe("a token's repositories and their PRs, from GitHub's GraphQL API", () =
         ["FORBIDDEN", () => json({ data: null, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token" }] }), { kind: "no-access", sso: false }],
         ["NOT_FOUND", () => json({ data: null, errors: [{ type: "NOT_FOUND", message: "Could not resolve" }] }), { kind: "not-found", token: "sent" }],
         ["an error of no known type", () => json({ data: null, errors: [{ type: "SOMETHING_NEW" }] }), { kind: "unreadable" }],
-        ["data of another shape", () => json({ data: { viewer: { repos: null } } }), { kind: "unreadable" }],
+        ["data of another shape", () => json({ data: { repository: { isPrivate: "yes" } } }), { kind: "unreadable" }],
         ["a captive portal's page, which isn't JSON", () => new Response("<!doctype html><title>Sign in to the Wi-Fi</title>"), { kind: "network" }],
-    ])("fails on %s with the failure REST gives for it", async (_, answer, failure) => {
-        expect(await failureOf(createGithub(graphqlNet(answer).fetch, withToken("tok").auth).repos(null))).toEqual(failure);
+    ])("fails a GraphQL read on %s with the failure REST gives for it", async (_, answer, failure) => {
+        expect(await failureOf(createGithub(graphqlNet(answer).fetch, withToken("tok").auth).repoPrs("acme", "billing", { open: null }))).toEqual(failure);
     });
 
     const pull = (number: number, state: "OPEN" | "CLOSED" | "MERGED", extra: Record<string, unknown> = {}) => ({

@@ -95,8 +95,9 @@ card for every change.
 - GitHub allows 60 requests an hour without a token, 5,000 with one.
   Opening a PR uses 2, and a very big one more: Bun's 2,188-file rewrite
   takes 23. A public PR's files cost none of them; a private PR's cost one
-  each. The lists of repositories and PRs count against GitHub's separate
-  GraphQL limit.
+  each. Your list of repositories costs one a page of 100, two while more
+  pages follow. Its open PR counts and each repository's PRs count against
+  GitHub's separate GraphQL limit.
 - Cards hold the code they show, so anyone who can open a board can read a
   private PR's cards. The panel and the PR card say so.
 - The first PR in a language downloads that language's parser, once: 81 KB

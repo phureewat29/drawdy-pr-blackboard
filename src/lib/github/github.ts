@@ -5,7 +5,7 @@
  */
 
 import { attempt, attemptAsync, limitAsync } from "../../vendor/es-toolkit.ts";
-import { filesOf, GROUP_NAMES, graphqlErrors, prInfoOf, repoPrsOf, repoPrsQuery, REPOS_QUERY, reposOf, userOf, type Paged, type PrFile, type PrGroups, type PrInfo, type RepoPrs, type RepoSummary } from "./answers.ts";
+import { filesOf, GROUP_NAMES, graphqlErrors, OPEN_COUNTS_QUERY, openCountsOf, prInfoOf, repoPrsOf, repoPrsQuery, userReposOf, userOf, type Paged, type PrFile, type PrGroups, type PrInfo, type RepoPrs, type RepoSummary } from "./answers.ts";
 import type { PrRef } from "./pr-ref.ts";
 import { err, ok, type Result } from "../core/result.ts";
 
@@ -34,6 +34,7 @@ export type Fetch = (url: string, init?: { method?: "GET" | "POST"; headers?: Re
 export const HOSTS = { api: "https://api.github.com/", raw: "https://raw.githubusercontent.com/" } as const;
 
 export const GRAPHQL = `${HOSTS.api}graphql`;
+const USER_REPOS = `${HOSTS.api}user/repos?sort=pushed&affiliation=owner,collaborator,organization_member`;
 const JSON_TYPE = "application/vnd.github+json";
 // The contents endpoint's media type for the file's text, as raw.githubusercontent.com sends it.
 const RAW_TYPE = "application/vnd.github.raw+json";
@@ -74,7 +75,10 @@ export type Github = {
      * or of requests left, fails instead: every file after it would fail alike.
      */
     raw: (fullName: string, sha: string, path: string, isPrivate?: boolean) => Answer<string | null>;
-    /** Most recently pushed first, 100 a page; one GraphQL request. */
+    /**
+     * Most recently pushed first, 100 a page, from REST: for a fine-grained token, GraphQL's `viewer.repositories`
+     * leaves out an organization's private repositories. Their open counts come from GraphQL.
+     */
     repos: (cursor: string | null) => Answer<Paged<RepoSummary>>;
     /** A page of each group in `want`, 50 a page; one GraphQL request. */
     repoPrs: (owner: string, name: string, want: PrGroups) => Answer<RepoPrs>;
@@ -89,6 +93,13 @@ export const tokenOwner = async (fetch: Fetch, token: string): Promise<{ login: 
     if (!res?.ok) return "unreachable";
     const [, json] = await attemptAsync(() => res.json());
     return userOf(json) ?? "unreachable";
+};
+
+// The page GitHub's Link header names `rel`, null when it names none.
+const linkedPage = (res: Response, rel: "next" | "last"): number | null => {
+    const link = res.headers.get("link")?.split(",").find((part) => part.includes(`rel="${rel}"`));
+    const page = link && /[?&]page=(\d+)/.exec(link)?.[1];
+    return page ? Number(page) : null;
 };
 
 const outOfRequests = (res: Response): boolean => rateLimitOf(res).left === 0 || res.headers.has("retry-after");
@@ -124,19 +135,24 @@ const failsEveryFile = (failure: GithubFailure): boolean => failure.kind === "no
 
 export const createGithub = (fetch: Fetch, auth: Auth = NO_AUTH): Github => {
     /**
-     * With `body`, a POST to GraphQL, which needs the token. A refused token is dropped: a GET goes again without it,
-     * `tokenless` saying so; a POST fails as it would without one.
+     * With `body`, a POST to GraphQL. `signed`, as GraphQL is, when GitHub answers only the token: without one nothing is
+     * asked. A refused token is dropped: an unsigned GET goes again without it, `tokenless` saying so; a signed request
+     * fails as it would without one.
      */
-    const request = async (url: string, accept: string, { body, tokenless = "none" }: { body?: string; tokenless?: Exclude<TokenUse, "sent"> } = {}): Answer<Response> => {
+    const request = async (
+        url: string,
+        accept: string,
+        { body, signed = body !== undefined, tokenless = "none" }: { body?: string; signed?: boolean; tokenless?: Exclude<TokenUse, "sent"> } = {}
+    ): Answer<Response> => {
         const token = await auth.token();
-        if (body !== undefined && !token) return err({ kind: "not-found", token: "none" });
+        if (signed && !token) return err({ kind: "not-found", token: "none" });
         const headers = { Accept: accept, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
         const init = body === undefined ? { headers } : { method: "POST" as const, headers: { ...headers, "Content-Type": "application/json" }, body };
         const [, res] = await attemptAsync(() => fetch(url, init));
         if (!res) return err({ kind: "network" });
         if (res.status === 401 && token) {
             auth.refused(token);
-            return body === undefined ? request(url, accept, { tokenless: "refused" }) : err({ kind: "not-found", token: "refused" });
+            return signed ? err({ kind: "not-found", token: "refused" }) : request(url, accept, { tokenless: "refused" });
         }
         const refusal = refusalOf(res, token ? "sent" : tokenless);
         return refusal ? err(refusal) : ok(res);
@@ -147,7 +163,7 @@ export const createGithub = (fetch: Fetch, auth: Auth = NO_AUTH): Github => {
         return res.ok ? jsonOf(res.value) : res;
     };
 
-    const graphql = async <T>(query: string, variables: Record<string, string | null>, read: (json: unknown) => T | null): Answer<T> => {
+    const graphql = async <T>(query: string, variables: Record<string, string | null | readonly string[]>, read: (json: unknown) => T | null): Answer<T> => {
         const res = await request(GRAPHQL, JSON_TYPE, { body: JSON.stringify({ query, variables }) });
         if (!res.ok) return res;
         const json = await jsonOf(res.value);
@@ -196,7 +212,41 @@ export const createGithub = (fetch: Fetch, auth: Auth = NO_AUTH): Github => {
         return failsEveryFile(res.error) ? res : ok(null);
     };
 
-    const repos = (cursor: string | null): Answer<Paged<RepoSummary>> => graphql(REPOS_QUERY, { cursor }, reposOf);
+    const openCounts = async (ids: readonly string[]): Answer<Map<string, number>> => (ids.length === 0 ? ok(new Map()) : graphql(OPEN_COUNTS_QUERY, { ids }, openCountsOf));
+
+    // GitHub's count, the rows left out included: at one a page, the last page's number.
+    const repoCount = async (): Answer<number> => {
+        const res = await request(`${USER_REPOS}&per_page=1`, JSON_TYPE, { signed: true });
+        if (!res.ok) return res;
+        const last = linkedPage(res.value, "last");
+        if (last !== null) return ok(last);
+        const json = await jsonOf(res.value);
+        if (!json.ok) return json;
+        const listed = userReposOf(json.value);
+        return listed ? ok(listed.rows.length + listed.dropped) : err({ kind: "unreadable" });
+    };
+
+    /** The cursor carries the rows left out before its page, so the total leaves them out too: exact once the last page is in. */
+    const repos = async (cursor: string | null): Answer<Paged<RepoSummary>> => {
+        const [, page = "1", before = "0"] = (cursor && /^(\d+):(\d+)$/.exec(cursor)) || [];
+        const res = await request(`${USER_REPOS}&per_page=${PAGE}&page=${page}`, JSON_TYPE, { signed: true });
+        if (!res.ok) return res;
+        const json = await jsonOf(res.value);
+        if (!json.ok) return json;
+        const listed = userReposOf(json.value);
+        if (!listed) return err({ kind: "unreadable" });
+        const dropped = Number(before) + listed.dropped;
+        const next = linkedPage(res.value, "next");
+        const counted = next === null ? ok((Number(page) - 1) * PAGE + listed.rows.length + listed.dropped) : repoCount();
+        const [count, open] = await Promise.all([counted, openCounts(listed.rows.map((r) => r.id))]);
+        if (!count.ok) return count;
+        if (!open.ok) return open;
+        return ok({
+            rows: listed.rows.map(({ id, ...row }) => ({ ...row, open: open.value.get(id) ?? null })),
+            total: count.value - dropped,
+            cursor: next === null ? null : `${next}:${dropped}`,
+        });
+    };
 
     const repoPrs = (owner: string, name: string, want: PrGroups): Answer<RepoPrs> => {
         const asked = GROUP_NAMES.filter((g) => want[g] !== undefined);

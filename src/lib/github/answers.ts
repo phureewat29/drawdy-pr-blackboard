@@ -42,6 +42,9 @@ export type Paged<Row> = { rows: Row[]; total: number; cursor: string | null };
 // `open` is null when the token can't read the repository's PRs.
 export type RepoSummary = { owner: string; name: string; private: boolean; open: number | null };
 
+// A repository as `/user/repos` lists it, with the node id its open count is asked by.
+export type UserRepo = Omit<RepoSummary, "open"> & { id: string };
+
 export type PrSummary = { number: number; title: string; author: string; state: PrState; createdAt: string; updatedAt: string; closedAt: string | null };
 
 export const GROUP_NAMES = ["open", "closed"] as const;
@@ -86,15 +89,9 @@ const errorsShape = z.object({ errors: z.optional(z.array(z.object({ type: z.opt
 // GitHub's `data` is null, or partial, when an error took some of it.
 const dataShape = <S extends Parameters<typeof z.nullable>[0]>(shape: S) => z.object({ data: z.optional(z.nullable(shape)) });
 
-const repoNodeShape = z.object({ id: z.string(), name: z.string(), owner: z.object({ login: z.string() }), isPrivate: z.boolean() });
-const reposShape = dataShape(
-    z.object({
-        viewer: z.object({
-            repos: z.object({ totalCount: z.number(), pageInfo: pageInfoShape, nodes: z.array(z.nullable(repoNodeShape)) }),
-            counts: z.object({ nodes: z.array(z.nullable(z.object({ id: z.string(), pullRequests: z.object({ totalCount: z.number() }) }))) }),
-        }),
-    })
-);
+const repoRowShape = z.object({ node_id: z.string(), name: z.string(), owner: z.object({ login: z.string() }), private: z.boolean(), disabled: z.optional(z.boolean()) });
+const openCountShape = z.object({ id: z.string(), pullRequests: z.object({ totalCount: z.number() }) });
+const openCountsShape = dataShape(z.object({ nodes: z.array(z.unknown()) }));
 const prNodeShape = z.object({
     number: z.number(),
     title: z.string(),
@@ -108,16 +105,8 @@ const prNodeShape = z.object({
 const prGroupShape = z.object({ totalCount: z.number(), pageInfo: pageInfoShape, nodes: z.array(z.nullable(prNodeShape)) });
 const repoPrsShape = dataShape(z.object({ repository: z.nullable(z.object({ isPrivate: z.boolean(), open: z.optional(prGroupShape), closed: z.optional(prGroupShape) })) }));
 
-const AFFILIATIONS = "[OWNER, COLLABORATOR, ORGANIZATION_MEMBER]";
-const REPOSITORIES = `repositories(first: 100, after: $cursor, orderBy: {field: PUSHED_AT, direction: DESC}, affiliations: ${AFFILIATIONS}, ownerAffiliations: ${AFFILIATIONS})`;
-/**
- * The token's repositories, and the same list again for their open PRs: `pullRequests` can't be null, so a count the
- * token may not read nulls its whole node, which in the first list would take the repository with it.
- */
-export const REPOS_QUERY = `query($cursor: String) { viewer {
-    repos: ${REPOSITORIES} { totalCount pageInfo { hasNextPage endCursor } nodes { id name owner { login } isPrivate } }
-    counts: ${REPOSITORIES} { nodes { id pullRequests(states: OPEN) { totalCount } } }
-} }`;
+// Each repository's open PRs, by GitHub's node id; a count the token may not read nulls that node alone.
+export const OPEN_COUNTS_QUERY = "query($ids: [ID!]!) { nodes(ids: $ids) { ... on Repository { id pullRequests(states: OPEN) { totalCount } } } }";
 
 // Open PRs by opening, as GitHub lists them; closed and merged by update, as `closedOrder` needs.
 const PR_GROUPS: Record<GroupName, string> = {
@@ -196,11 +185,25 @@ export const filesOf = (json: unknown): PrFile[] =>
 
 export const graphqlErrors = (json: unknown): { type?: string }[] => errorsShape.safeParse(json).data?.errors ?? [];
 
-export const reposOf = (json: unknown): Paged<RepoSummary> | null => {
-    const viewer = reposShape.safeParse(json).data?.data?.viewer;
-    if (!viewer) return null;
-    const open = new Map(viewer.counts.nodes.flatMap((n) => (n ? [[n.id, n.pullRequests.totalCount] as const] : [])));
-    return pagedOf(viewer.repos, (r) => ({ owner: r.owner.login, name: r.name, private: r.isPrivate, open: open.get(r.id) ?? null }));
+/** `dropped` counts the rows left out: GitHub lists a repository it has disabled, which no one may read. */
+export const userReposOf = (json: unknown): { rows: UserRepo[]; dropped: number } | null => {
+    if (!Array.isArray(json)) return null;
+    const rows = json.flatMap((item) => {
+        const r = repoRowShape.safeParse(item).data;
+        return r && !r.disabled ? [{ id: r.node_id, owner: r.owner.login, name: r.name, private: r.private }] : [];
+    });
+    return { rows, dropped: json.length - rows.length };
+};
+
+export const openCountsOf = (json: unknown): Map<string, number> | null => {
+    const nodes = openCountsShape.safeParse(json).data?.data?.nodes;
+    if (!nodes) return null;
+    return new Map(
+        nodes.flatMap((node) => {
+            const count = openCountShape.safeParse(node).data;
+            return count ? [[count.id, count.pullRequests.totalCount] as const] : [];
+        })
+    );
 };
 
 // Null when the answer lacks the repository or a group `asked` for.

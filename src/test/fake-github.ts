@@ -1,4 +1,4 @@
-/** GitHub's GraphQL API, and `/user`, over made-up repositories: the token's repositories and each one's PRs, a page at a time. */
+/** GitHub's `/user` and `/user/repos`, and its GraphQL API, over made-up repositories: the token's repositories, their open counts and each one's PRs, a page at a time. */
 
 import * as z from "../vendor/zod.ts";
 
@@ -9,9 +9,12 @@ export type FakeRepo = { owner: string; name: string; private: boolean; prs: Fak
 
 const GRAPHQL = "https://api.github.com/graphql";
 const USER = "https://api.github.com/user";
-const request = z.object({ query: z.string(), variables: z.record(z.string(), z.nullable(z.string())) });
+const USER_REPOS = "https://api.github.com/user/repos?";
+const request = z.object({ query: z.string(), variables: z.record(z.string(), z.unknown()) });
+const prsAsked = z.record(z.string(), z.nullable(z.string()));
+const countsAsked = z.object({ ids: z.array(z.string()) });
 
-const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 
 /** A page of `rows` from `cursor`, an offset, with GitHub's page info. */
 const pageOf = <Row>(rows: readonly Row[], cursor: string | null, size: number) => {
@@ -25,20 +28,29 @@ const newest = (key: "createdAt" | "updatedAt") => (a: FakePr, b: FakePr) => b[k
 /**
  * `repos` in the order of their last push, a list a test may change; the token `token` belongs to `login`. Without the
  * Pull requests permission (`readsPrs: false`) the open counts come back null and a repository's PRs are forbidden.
- * Each answer is made when its request comes; `hold` keeps answers back until `release` lets the newest, or all, go.
- * `asked` lists each GraphQL request's variables.
+ * Each answer is made when its request comes; `hold` keeps the lists' answers back, not the counts', until `release`
+ * lets the newest, or all, go. `asked` lists each list's request: a page of repositories by its number, a repository's
+ * PRs by their variables.
  */
-export const fakeGraphql = (options: { token: string; login: string; repos: FakeRepo[]; readsPrs?: boolean }) => {
+export const fakeGithubApi = (options: { token: string; login: string; repos: FakeRepo[]; readsPrs?: boolean }) => {
     const { token, login, repos } = options;
     const asked: Record<string, string | null>[] = [];
     /** Whether the token reads PRs, and the answers held back, oldest first (null when none is). */
     const state: { readsPrs: boolean; held: (() => void)[] | null } = { readsPrs: options.readsPrs ?? true, held: null };
 
-    const repositories = (cursor: string | null) => {
-        const page = pageOf(repos, cursor, 100);
-        const nodes = page.nodes.map((r) => ({ id: `${r.owner}/${r.name}`, name: r.name, owner: { login: r.owner }, isPrivate: r.private }));
-        const counts = page.nodes.map((r) => (state.readsPrs ? { id: `${r.owner}/${r.name}`, pullRequests: { totalCount: r.prs.filter((p) => p.state === "OPEN").length } } : null));
-        return json({ data: { viewer: { repos: { ...page, nodes }, counts: { nodes: counts } } }, ...(state.readsPrs ? {} : { errors: [{ type: "FORBIDDEN" }] }) });
+    const repositories = (url: URL) => {
+        const per = Number(url.searchParams.get("per_page"));
+        const page = Number(url.searchParams.get("page") ?? "1");
+        const last = Math.max(1, Math.ceil(repos.length / per));
+        const link = (n: number, rel: string) => `<${USER_REPOS}per_page=${per}&page=${n}>; rel="${rel}"`;
+        const rows = repos.slice((page - 1) * per, page * per).map((r) => ({ node_id: `${r.owner}/${r.name}`, name: r.name, owner: { login: r.owner }, private: r.private }));
+        return json(rows, 200, page < last ? { link: `${link(page + 1, "next")}, ${link(last, "last")}` } : {});
+    };
+
+    const counts = (ids: string[]) => {
+        const open = (id: string) => repos.find((r) => `${r.owner}/${r.name}` === id)?.prs.filter((p) => p.state === "OPEN").length;
+        const nodes = ids.map((id) => (state.readsPrs ? { id, pullRequests: { totalCount: open(id) } } : null));
+        return json({ data: { nodes }, ...(state.readsPrs ? {} : { errors: [{ type: "FORBIDDEN" }] }) });
     };
 
     const prsOf = (variables: Record<string, string | null>) => {
@@ -63,17 +75,28 @@ export const fakeGraphql = (options: { token: string; login: string; repos: Fake
         });
     };
 
-    /** The answer to a request for GitHub's GraphQL API or `/user`, else null. */
-    const answer = async (url: string, init?: { headers?: Record<string, string>; body?: string }): Promise<Response | null> => {
-        if (url !== GRAPHQL && url !== USER) return null;
-        if (init?.headers?.Authorization !== `Bearer ${token}`) return json({ message: "Bad credentials" }, 401);
-        if (url === USER) return json({ login });
-        const { query, variables } = request.parse(JSON.parse(init.body ?? "{}"));
-        asked.push(variables);
-        const res = query.includes("viewer") ? repositories(variables.cursor ?? null) : prsOf(variables);
+    const held = async (res: Response): Promise<Response> => {
         const waiting = state.held;
         if (waiting) await new Promise<void>((resolve) => waiting.push(resolve));
         return res;
+    };
+
+    /** The answer to a request for `/user`, `/user/repos` or GitHub's GraphQL API, else null. */
+    const answer = async (url: string, init?: { headers?: Record<string, string>; body?: string }): Promise<Response | null> => {
+        const listing = url.startsWith(USER_REPOS);
+        if (url !== GRAPHQL && url !== USER && !listing) return null;
+        if (init?.headers?.Authorization !== `Bearer ${token}`) return json({ message: "Bad credentials" }, 401);
+        if (url === USER) return json({ login });
+        if (listing) {
+            const asks = new URL(url);
+            asked.push({ page: asks.searchParams.get("page") });
+            return held(repositories(asks));
+        }
+        const { query, variables } = request.parse(JSON.parse(init.body ?? "{}"));
+        if (query.includes("nodes(ids")) return counts(countsAsked.parse(variables).ids);
+        const prs = prsAsked.parse(variables);
+        asked.push(prs);
+        return held(prsOf(prs));
     };
 
     return {

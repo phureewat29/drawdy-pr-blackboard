@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, jest } from "@jes
 import type { DrawdyElementSchema, DriverSubscriptionEvent } from "@drawdy/driver-protocol";
 import type { CodeCard, LoadingView, LoadStage, PanelView, PrCardView, PrList, RepoList } from "../shared/protocol.ts";
 import { fakeFetch, serveFetch } from "../test/fake-fetch.ts";
-import { fakeGraphql, type FakePr, type FakeRepo } from "../test/fake-graphql.ts";
+import { fakeGithubApi, type FakePr, type FakeRepo } from "../test/fake-github.ts";
 import { readSaved } from "../test/fixture.ts";
 import { fakeHost, keptStorage, srcDocOf, type HostElement } from "../test/fake-host.ts";
 import { nodeWorkers } from "../test/node-worker.ts";
@@ -514,16 +514,16 @@ describe("a private PR, the reader's GitHub token and its repositories", () => {
     /**
      * hono#5513 as if its repository were private: GitHub's API answers only with the token, and the raw host never.
      * `files: "refused"` is a token without Contents: the PR reads, its files don't. The token's repositories and their
-     * PRs come from GitHub's GraphQL API (`graph`), as acme's, for login mira.
+     * PRs come from GitHub (`api`), as acme's, for login mira.
      */
     const privateGithub = (options: { files?: "refused" } = {}) => {
         const net = fakeFetch("hono-5513.json");
-        const graph = fakeGraphql({ token: TOKEN, login: "mira", repos: [...REPOS] });
+        const api = fakeGithubApi({ token: TOKEN, login: "mira", repos: [...REPOS] });
         const asked: { url: string; auth?: string }[] = [];
         const fetch = async (url: string, init?: { headers?: Record<string, string>; body?: string }) => {
             const auth = init?.headers?.Authorization;
             asked.push({ url, auth });
-            const answered = await graph.answer(url, init);
+            const answered = await api.answer(url, init);
             if (answered) return answered;
             if (url.startsWith("https://raw.githubusercontent.com/")) return new Response("", { status: 404 });
             if (!url.startsWith("https://api.github.com/")) return net.fetch(url);
@@ -536,7 +536,7 @@ describe("a private PR, the reader's GitHub token and its repositories", () => {
             const pull = await res.json();
             return new Response(JSON.stringify({ ...pull, base: { ...pull.base, repo: { ...pull.base.repo, private: true } } }), { headers: res.headers });
         };
-        return { fetch, asked, graph };
+        return { fetch, asked, api };
     };
 
     const storage = () => {
@@ -705,16 +705,16 @@ describe("a private PR, the reader's GitHub token and its repositories", () => {
         expect(closed()).not.toContain(100);
         expect(prs().closed.rows[0]).toMatchObject({ number: closing[0].number, when: `${closing[0].state === "MERGED" ? "merged" : "closed"} 2 hours ago` });
         while (prs().closed.more === "idle") {
-            const asked = github.graph.asked.length;
+            const asked = github.api.asked.length;
             await message({ type: "more", list: "closed" });
-            await until(() => github.graph.asked.length > asked && prs().closed.more !== "loading");
+            await until(() => github.api.asked.length > asked && prs().closed.more !== "loading");
             expect(closed()).toEqual(closing.slice(0, closed().length).map((p) => p.number));
         }
         expect(closed()).toEqual(closing.map((p) => p.number));
         expect(closed().at(-1)).toBe(100);
 
         // A PR opened here goes back here, its lists as they were: read within the minute, GitHub isn't asked again.
-        const asked = github.graph.asked.length;
+        const asked = github.api.asked.length;
         await message({ type: "open", url: "acme/billing#482" });
         await until(() => shows(view, "loading", (v) => v.pr !== null));
         expect(view()).toMatchObject({ parent: { to: "repo", owner: "acme", name: "billing" }, pr: { author: "usualoma", files: 4 }, private: true });
@@ -733,7 +733,7 @@ describe("a private PR, the reader's GitHub token and its repositories", () => {
         expect(host.marks()).toEqual([]);
         await message({ type: "back" });
         expect(view()).toMatchObject({ phase: "start", repos: { status: "ready", total: 4 } });
-        expect(github.graph.asked.length).toBe(asked);
+        expect(github.api.asked.length).toBe(asked);
     }, 30_000);
 
     it("cancels an open on Back while it loads: the repository it was opened from comes back, nothing is pinned, and the next open runs at once", async () => {
@@ -803,18 +803,18 @@ describe("a private PR, the reader's GitHub token and its repositories", () => {
         expect(prs().open.rows.map((r) => r.number)).toEqual(web.prs.map((p) => p.number));
         expect(prs().closed).toEqual({ rows: [], total: 0, more: null });
 
-        const from = github.graph.asked.length;
+        const from = github.api.asked.length;
         await message({ type: "back" });
         await message({ type: "repo", owner: "acme", name: "legacy" });
-        await until(() => github.graph.asked.length - from === 3 && prs().closed.more === "idle");
+        await until(() => github.api.asked.length - from === 3 && prs().closed.more === "idle");
         await wait(30);
         // The first page of each group, then two closed pages more on its own: still none can show, so it waits.
-        expect(github.graph.asked.slice(from).map((v) => v.closed)).toEqual([null, "50", "100"]);
+        expect(github.api.asked.slice(from).map((v) => v.closed)).toEqual([null, "50", "100"]);
         expect(prs().closed).toEqual({ rows: [], total: 200, more: "idle" });
         await message({ type: "more", list: "closed" });
         await until(() => prs().closed.more === null);
         expect(prs().closed.rows).toHaveLength(200);
-        expect(github.graph.asked.length - from).toBe(4);
+        expect(github.api.asked.length - from).toBe(4);
     });
 
     it("keeps a group's rows when Show more fails, says why above them, and Try again, or Show more, asks for that page again: the line goes once it works", async () => {
@@ -841,34 +841,34 @@ describe("a private PR, the reader's GitHub token and its repositories", () => {
         net.offline = false;
         await message({ type: "reload" });
         await until(() => prs().open.more === null);
-        expect([view().error, prs().open.rows.length, github.graph.asked.at(-1)]).toEqual([null, 55, { owner: "acme", name: "web", open: "50" }]);
+        expect([view().error, prs().open.rows.length, github.api.asked.at(-1)]).toEqual([null, 55, { owner: "acme", name: "web", open: "50" }]);
     });
 
     it("drops an answer that a newer request, or a change of token, replaced", async () => {
         const github = privateGithub();
         const { message, view } = await signedIn(github);
-        github.graph.hold();
+        github.api.hold();
         await message({ type: "repo", owner: "acme", name: "billing" });
         await message({ type: "back" });
         await message({ type: "repo", owner: "acme", name: "web" });
         // The newer repository's request answers first, the older one's after it.
-        await until(() => github.graph.asked.some((v) => "name" in v && v.name === "web"));
-        github.graph.release("newest");
+        await until(() => github.api.asked.some((v) => "name" in v && v.name === "web"));
+        github.api.release("newest");
         await until(() => shows(view, "repo", (v) => v.repo.prs.status === "ready"));
-        github.graph.release();
+        github.api.release();
         await wait(30);
         expect(viewIn(view, "repo").repo).toMatchObject({ owner: "acme", name: "web", private: false });
         expect(prsOf(view)().open.total).toBe(55);
 
         // The list asked for under the old token answers last, from before the new repository: it is dropped.
         await message({ type: "back" });
-        github.graph.hold();
-        const asked = github.graph.asked.length;
+        github.api.hold();
+        const asked = github.api.asked.length;
         await message({ type: "reload" });
-        await until(() => github.graph.asked.length > asked);
+        await until(() => github.api.asked.length > asked);
         // Read again, the list keeps its rows on screen.
         expect(viewIn(view, "start").repos).toMatchObject({ status: "ready", total: 4 });
-        github.graph.repos.push({ owner: "mira", name: "dotfiles", private: false, prs: [] });
+        github.api.repos.push({ owner: "mira", name: "dotfiles", private: false, prs: [] });
         await message({ type: "token" });
         await until(() => view().access.busy === null);
         await message({ type: "remove-token" });
@@ -877,21 +877,21 @@ describe("a private PR, the reader's GitHub token and its repositories", () => {
         await until(() => view().phase === "start" && view().access.state === "saved");
         // A new token may see other repositories: its list starts from loading.
         expect(viewIn(view, "start").repos).toEqual({ status: "loading" });
-        github.graph.release("newest");
+        github.api.release("newest");
         await until(() => shows(view, "start", (v) => v.repos?.status === "ready"));
-        github.graph.release();
+        github.api.release();
         await wait(30);
         expect(viewIn(view, "start").repos).toMatchObject({ status: "ready", total: 5 });
         // The start view, shown again within the minute, keeps the newer list and asks GitHub for none.
         await message({ type: "repo", owner: "mira", name: "dotfiles" });
         await message({ type: "back" });
         expect(viewIn(view, "start").repos).toMatchObject({ status: "ready", total: 5 });
-        expect(github.graph.asked.filter((v) => !("owner" in v))).toHaveLength(3);
+        expect(github.api.asked.filter((v) => !("owner" in v))).toHaveLength(3);
     });
 
     it("says when the token can't read PRs: a notice over repositories without counts, a repository's PRs as a failure, and both read again on Try again", async () => {
         const github = privateGithub();
-        github.graph.readPrs(false);
+        github.api.readPrs(false);
         const { message, view } = await signedIn(github);
         const notice = told({ kind: "no-access", sso: false });
         expect(viewIn(view, "start").repos).toMatchObject({ status: "ready", notice, total: 4 });
@@ -904,7 +904,7 @@ describe("a private PR, the reader's GitHub token and its repositories", () => {
         await until(() => view().access.busy === null);
         await message({ type: "back" });
         expect(view()).toMatchObject({ phase: "repo", repo: { owner: "acme", name: "billing" } });
-        github.graph.readPrs(true);
+        github.api.readPrs(true);
         await message({ type: "reload" });
         await until(() => shows(view, "repo", (v) => v.repo.prs.status === "ready"));
         await message({ type: "back" });
