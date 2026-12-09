@@ -80,7 +80,7 @@ export const createValues = ({ typing, fileOf, bindingOfUnit, starsIn, packageOf
 
     const localVal = (f: RulesFile, b: RulesBinding, depth: number): Val => {
         if (depth > MAX_DEPTH) return NONE("too deep");
-        if (b.kind === "self" || b.kind === "selfclass") return selfVal(f, b.node, b.kind);
+        if (b.kind === "self" || b.kind === "selfclass") return selfVal(f, b.node, b.kind, depth + 1);
         if (b.typeNode >= 0) {
             // Read where the type is written: a Python parameter's annotation outside its function, as it runs.
             const key = typeKey(f, b.typeNode, scopeAround(f, b.typeNode), depth + 1);
@@ -101,7 +101,7 @@ export const createValues = ({ typing, fileOf, bindingOfUnit, starsIn, packageOf
             case "self":
             case "selfclass":
             case "super":
-                return selfVal(f, e, h.kind);
+                return selfVal(f, e, h.kind, depth + 1);
             case "name":
                 return nameExprVal(f, h.node, depth);
             case "member": {
@@ -257,7 +257,7 @@ export const createValues = ({ typing, fileOf, bindingOfUnit, starsIn, packageOf
         if (!tn) return null;
         if (tn.kind === "self") {
             const cls = selfUnit(f, typeNode);
-            return cls ? selfKey(f, cls) : null;
+            return cls ? selfKey(f, cls, depth + 1) : null;
         }
         if (typing.packages) return packageTypeKey(f, tn, scope, depth);
         const v = tn.kind === "name" ? nameVal(f, scope, textOf(f.flat, tn.node), tn.node, f.flat.start[tn.node], depth + 1) : memberVal(exprVal(f, tn.qualifier, scope, depth + 1), tn.name, depth + 1);
@@ -283,16 +283,16 @@ export const createValues = ({ typing, fileOf, bindingOfUnit, starsIn, packageOf
         return pk ? `${pk}#${name}` : null;
     };
 
-    /** Inside an impl, `self` is the type it implements; else the class. */
-    const selfKey = (f: RulesFile, cls: Unit): string => {
+    /** Inside an impl, `self` is the type it implements; else the class. The depth goes on: an impl's type may name `Self`. */
+    const selfKey = (f: RulesFile, cls: Unit, depth: number): string => {
         const owner = typing.ownerType?.(f.flat, cls.node) ?? -1;
-        if (owner >= 0) return typeKey(f, owner, scopeAround(f, cls.node), 0) ?? `?${cls.id}`;
+        if (owner >= 0) return typeKey(f, owner, scopeAround(f, cls.node), depth + 1) ?? `?${cls.id}`;
         return keyOfTypeUnit(cls);
     };
 
-    const selfVal = (f: RulesFile, n: number, kind: keyof typeof SELF_VALS): Val => {
+    const selfVal = (f: RulesFile, n: number, kind: keyof typeof SELF_VALS, depth: number): Val => {
         const cls = selfUnit(f, n);
-        return cls ? { kind: SELF_VALS[kind], key: selfKey(f, cls) } : NONE("self outside a class");
+        return cls ? { kind: SELF_VALS[kind], key: selfKey(f, cls, depth + 1) } : NONE("self outside a class");
     };
 
     return { nameVal, exprVal, memberVal, importVal, typeKey };

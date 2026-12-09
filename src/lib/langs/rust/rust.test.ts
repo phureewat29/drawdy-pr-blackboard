@@ -26,6 +26,12 @@ describe("Rust's links", () => {
         expect(found).toEqual(["src/a.rs:11 type type S", "src/a.rs:14 call helper()"]);
     });
 
+    it("draws nothing, and ends, where an impl's type names `Self`", async () => {
+        const inner = await links({ "src/a.rs": "struct S;\n\nimpl Self::Inner {\n    fn run(&self) {\n        self.go();\n    }\n    fn go(&self) {}\n}\n" });
+        const traitImpl = await links({ "src/a.rs": "struct S;\n\nimpl Tr for Self::Inner {\n    fn run(&self) {\n        self.go();\n    }\n}\n" });
+        expect([inner, traitImpl]).toEqual([[], []]);
+    });
+
     it("sees an inline module's parent only through `use super::*`", async () => {
         const found = await links({ "src/a.rs": "fn helper() {}\n\nmod inner {\n    fn run() { helper(); }\n}\n\nmod tests {\n    use super::*;\n    fn check() { helper(); }\n}\n" });
         expect(found).toEqual(["src/a.rs:9 call helper()"]);

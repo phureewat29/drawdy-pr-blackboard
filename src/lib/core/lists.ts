@@ -28,10 +28,9 @@ export const reachable = <T>(start: Iterable<T>, next: (item: T) => Iterable<T>)
         met.add(item);
         return true;
     };
-    const spread = (frontier: readonly T[]): void => {
-        if (frontier.length > 0) spread(frontier.flatMap((item) => Array.from(next(item))).filter(meet));
-    };
-    spread(Array.from(start).filter(meet));
+    const walk = { frontier: Array.from(start).filter(meet) };
+    // hot path: as recursion, one level a call, this overflowed the stack on oven-sh/bun#30412.
+    while (walk.frontier.length > 0) walk.frontier = walk.frontier.flatMap((item) => Array.from(next(item))).filter(meet);
     return [...met];
 };
 
