@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.0
+
+- Big PRs fit: a board holds 100 cards instead of 32, and PR Blackboard
+  reads up to 1,000 changed code files and 1,000 test files instead of 40
+  each, so far fewer cards go without lines.
+- A private PR reads only what your GitHub token has left this hour, keeping
+  20 requests back, so a big PR no longer uses up the token partway through.
+  The loading view says when that left files unread.
+- PRs you opened before are read again once, so they get the new limits.
+- A Rust impl whose type names `Self`, and a PR with thousands of changed
+  declarations, no longer stop the open with an error.
+- The Bun example is now bun#47106, a 1,821-line change, in place of
+  bun#34519.
+
 ## 1.5.0
 
 - One View file replaces Read all and View full file. It shows the whole
