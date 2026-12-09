@@ -4,8 +4,8 @@ import type { Example } from "../../shared/protocol.ts";
 /**
  * PRs from well-known projects to open as examples: elysia's first, the PR the README and the video show. Each is
  * merged, by the project's creator or a member of its core team, and draws strings on its board: keep it so when
- * changing one. Each opens with the usual 2 GitHub requests; a bigger one, such as Bun's 2,188-file rewrite at 23 of
- * the 60 an hour, stays off the list. Their titles ship exactly as GitHub's API gives them, so the start view costs
+ * changing one. Each opens with the usual 2 GitHub requests and changes no more than about 2,000 lines; Bun's
+ * 2,188-file rewrite, at 23 of the 60 an hour, stays off the list. Their titles ship exactly as GitHub's API gives them, so the start view costs
  * no GitHub request. Each project's tag takes its brand's colour where it stays clear of the rows beside it, else a
  * free hue.
  */
@@ -20,7 +20,7 @@ export const EXAMPLES: readonly Example[] = (
         ["TanStack/router#8573", "fix(start): align server function transport behavior", "#0891B2"],
         ["withastro/astro#17955", "Speed up dev server startup by deferring server app and content config compilation", "#F041FF"],
         ["sveltejs/svelte#18736", "perf: speed up parser a little bit", "#FF3E00"],
-        ["oven-sh/bun#34519", "node:events: single listeners stored bare like node; copy-on-write arrays", "#A67F38"],
+        ["oven-sh/bun#47106", "Keep `Bun.Archive.extract()` and directory routes inside their directory, and bound sparse holes in `files()`", "#A67F38"],
         ["excalidraw/excalidraw#12237", "feat(editor): alt-click to cycle the selection through overlapping elements", "#6965DB"],
         ["prometheus/prometheus#18564", "promql: support native histograms with smoothed/anchored rate", "#D64B5A"],
         ["python/cpython#152451", "gh-133031: Support non-ASCII characters in curses.textpad.Textbox", "#3A7AB0"],
