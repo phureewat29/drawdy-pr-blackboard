@@ -61,7 +61,7 @@ export const rebuildBoard = async (deps: BoardActionDeps): Promise<void> => {
         if (!next.ok) return next;
         const seen = reading();
         screens.endRebuild(run);
-        // The old board is gone: whoever still holds it moves to the new one; Read all on one of its cards closes.
+        // The old board is gone: whoever still holds it moves to the new one; View file on one of its cards closes.
         if (navigator.board()?.key === on.key) {
             await navigator.closePopover();
             navigator.set(next.value, review);

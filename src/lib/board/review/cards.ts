@@ -1,10 +1,10 @@
 import { allLines } from "../diff.ts";
-import { groupBy, minBy, partition, range, sortBy, sumBy, takeWhile, uniqBy } from "../../../vendor/es-toolkit.ts";
-import { languageOf, roleOf, type Language } from "../../registry/language.ts";
+import { countBy, groupBy, minBy, partition, range, sortBy, sumBy, takeWhile, uniqBy } from "../../../vendor/es-toolkit.ts";
+import { languageOf, packById, roleOf, type Language } from "../../registry/language.ts";
 import type { Facts, Linker, Ref, Unit } from "../../engine/pack.ts";
 import { firstResult } from "../../core/lists.ts";
 import { getOrThrow } from "../../core/maps.ts";
-import type { Band, Draft, Lane, Pin, ReviewFile } from "../review.ts";
+import type { Band, CodePin, Draft, Lane, Pin, ReviewFile } from "../review.ts";
 import { fileName } from "../../core/paths.ts";
 import { isComment } from "../../registry/line-units.ts";
 import { children, lineOf } from "../../engine/syntax.ts";
@@ -26,6 +26,31 @@ const nests = (a: Pick<Unit, "path" | "start" | "end">, b: Pick<Unit, "path" | "
 
 const innermost = (units: readonly Unit[], path: string, offset: number): Unit | undefined =>
     minBy(units.filter((u) => u.path === path && u.start <= offset && offset < u.end), (u) => u.end - u.start);
+
+/** The unit a declaration card shows: a changed one by its id, an unchanged caller by `ctx:` and its id. */
+export const unitOfPin = (p: CodePin, { facts, units }: Pick<BoardContext, "facts" | "units">): Unit | undefined =>
+    units.get(p.id) ?? (p.kind === "context" ? facts.get(p.path)?.units.find((u) => `ctx:${u.id}` === p.id) : undefined);
+
+/**
+ * Cards that share a name take the name of what holds them, joined as their language joins a member to its type:
+ * `Primary.play()` beside `Loading.play()`, `class Outer.Inner`, `Parser::new()`. A name that already carries its
+ * holder, as Go's `Server.Start()` does, and a name no other card has stay as they are; the header's file tells the rest
+ * apart.
+ */
+export const withHolderNames = (pins: readonly Pin[], ctx: Pick<BoardContext, "facts" | "units">): Pin[] => {
+    const counts = countBy(pins, (p) => p.name);
+    const named = (p: CodePin): string => {
+        const u = unitOfPin(p, ctx);
+        const parent = u?.parent;
+        const holder = parent === undefined ? undefined : ctx.facts.get(p.path)?.units.find((x) => x.id === parent)?.name;
+        if (!u || holder === undefined) return p.name;
+        const joined = `${holder}${packById(languageOf(p.path))?.naming?.member ?? "."}`;
+        if (p.name.includes(joined)) return p.name;
+        const at = p.name.lastIndexOf(u.name);
+        return at < 0 ? `${joined}${p.name}` : `${p.name.slice(0, at)}${joined}${p.name.slice(at)}`;
+    };
+    return pins.map((p) => (p.kind === "pr" || counts[p.name] < 2 ? p : { ...p, name: named(p) }));
+};
 
 const prPin = (): Pin => ({ id: "pr", kind: "pr", name: "The PR", from: 0, to: 0, band: 0, lane: "flow", column: 0, status: "changed", add: 0, del: 0 });
 

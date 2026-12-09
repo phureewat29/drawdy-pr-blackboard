@@ -78,7 +78,7 @@ const setup = (options: { panel?: boolean; extra?: Handlers; load?: (key: string
 
 const childrenOf = (schema: DomElementSchema): DomElementSchema[] => ("children" in schema ? (schema.children ?? []) : []);
 const child = (schema: DomElementSchema, i: number): DomElementSchema => present(childrenOf(schema)[i], `child ${i} of a ${schema.type}`);
-/** Read all's pane in a floating element's schema: inside the box that clips it to the usable view. */
+/** View file's pane in a floating element's schema: inside the box that clips it to the usable view. */
 const paneOf = (req: Placement) => child(req.schema, 0);
 const pageOf = (req: Placement) => srcDocOf(req.schema);
 /** The drag handle, then ✕, in the row over the page. */
@@ -89,6 +89,11 @@ const placed = (req: Placement) => {
     const [, tx, ty, scale] = present(/translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(present(styles.transform, "the pane's transform"))).map(Number);
     const [w, h] = [present(styles.width, "the pane's width")[0], present(styles.height, "the pane's height")[0]];
     return { x: req.position.x + tx + (w / 2) * (1 - scale), y: req.position.y + ty + (h / 2) * (1 - scale), scale, width: w, height: h };
+};
+/** The head line a View file page opens at: the row marked `focus`, null for a deleted line's. */
+const focusedLine = (page: string | undefined): number | null => {
+    const n = /<p class="[^"]*\bfocus\b[^"]*"><i>(\d*)<\/i>/.exec(page ?? "")?.[1];
+    return n ? Number(n) : null;
 };
 const lastFlight = (host: ReturnType<typeof fakeHost>) => present(host.requestsOf("command:camera:fly-to-rect").at(-1), "a flight");
 const pages = (host: ReturnType<typeof fakeHost>) => host.requestsOf("command:dom:upsert-floating-element").map(pageOf);
@@ -261,7 +266,7 @@ describe("clicks on the board", () => {
         expect(nameNow()).toBe("compose()");
     });
 
-    it("open Read all from a fold row at its lines, right of the card, clearing the selection, and keep the current card when it closes", async () => {
+    it("open View file from a fold row at its lines, right of the card from its top, clearing the selection, and keep the current card when it closes", async () => {
         const { navigator, pinIds, pinNamed, card, host, popover, plan, nameNow, shown, since } = setup();
         const r = card("compose()");
         const rows = present(plan.cards.get(pinNamed("compose()"))).rows;
@@ -273,24 +278,26 @@ describe("clicks on the board", () => {
         const right = host.camera.x + (r.x + r.width) * host.camera.zoom;
         const pane = placed(open);
         expect([pane.x, pane.y, pane.width, pane.scale]).toEqual([
-            expect.closeTo(right + VIEW.readAll.gap * host.camera.zoom, 1),
+            expect.closeTo(right + VIEW.pane.gap * host.camera.zoom, 1),
             expect.closeTo(host.camera.y + r.y * host.camera.zoom, 1),
-            VIEW.readAll.width,
+            VIEW.pane.width,
             expect.closeTo(host.camera.zoom, 4),
         ]);
-        const iframe = pageOf(open);
+        // The camera put the pane's top under the toolbar, and the pane runs down to the screen's foot.
+        expect(pane.y).toBeCloseTo(VIEW.toolbar + VIEW.margin, 1);
+        expect(pane.height * pane.scale).toBeCloseTo(host.screen.height - VIEW.toolbar - 2 * VIEW.margin, 1);
         const row = rows[fold];
-        expect(row.kind === "fold" && iframe.includes(`class="r focus ctx" data-at="${row.from}"`)).toBe(true);
+        expect(row.kind === "fold" && focusedLine(pageOf(open))).toBe(row.kind === "fold" && row.from);
         expect(popover.shown()?.pin).toBe(pinNamed("compose()"));
         await navigator.closePopover();
         expect(popover.shown()).toBeNull();
         expect(nameNow()).toBe("compose()");
     });
 
-    it("close Read all on a click on another card, and keep it on a click on its own", async () => {
+    it("close the pane on a click on another card, and keep it on a click on its own", async () => {
         const { navigator, pinIds, pinNamed, card, popover } = setup();
         await navigator.focus(pinNamed("compose()"));
-        await navigator.readAll();
+        await navigator.viewFile();
         const own = card("compose()");
         await navigator.click([present(pinIds.get(pinNamed("compose()")))], { x: own.x + 20, y: own.y + 40 });
         expect(popover.shown()).not.toBeNull();
@@ -303,10 +310,10 @@ describe("clicks on the board", () => {
         ["Next", (navigator: Navigator) => navigator.next()],
         ["Previous", (navigator: Navigator) => navigator.previous()],
         ["a follow", (navigator: Navigator) => navigator.follow("calls:src/compose.ts:18>src/compose.ts:4")],
-    ])("close Read all on %s", async (_, move) => {
+    ])("close the pane on %s", async (_, move) => {
         const { navigator, pinNamed, popover } = setup();
         await navigator.focus(pinNamed("compose()"));
-        await navigator.readAll();
+        await navigator.viewFile();
         expect(popover.shown()).not.toBeNull();
         await move(navigator);
         expect(popover.shown()).toBeNull();
@@ -331,19 +338,19 @@ describe("the board without the panel", () => {
         expect(loadReview).not.toHaveBeenCalled();
     });
 
-    it("finds a fold row from the card's mark, and loads the review only when Read all opens, saying so meanwhile", async () => {
+    it("finds a fold row from the card's mark, and loads the review only when View file opens, saying so meanwhile", async () => {
         const loading = deferred<Review>();
         const { navigator, pinIds, pinNamed, card, plan, host, loadReview, review } = setup({ panel: false, load: () => loading.promise });
         const r = card("compose()");
         const folds = foldsOf(present(plan.cards.get(pinNamed("compose()"))));
         const clicking = navigator.click([present(pinIds.get(pinNamed("compose()")))], { x: r.x + 100, y: r.y + folds[0][0] + 10 });
-        // Long enough for the camera to fly to where Read all reads, and the page to open.
+        // Long enough for the camera to fly to where the pane reads, and the page to open.
         await new Promise((done) => setTimeout(done, 900));
         expect(loadReview).toHaveBeenCalledTimes(1);
         expect(pages(host)[0]).toContain("Reading the PR…");
         loading.resolve(review);
         await clicking;
-        expect(pages(host).at(-1)).toContain(`class="r focus ctx" data-at="${folds[0][1]}"`);
+        expect(focusedLine(pages(host).at(-1))).toBe(folds[0][1]);
         expect(navigator.review()).toBe(review);
     });
 
@@ -381,7 +388,7 @@ describe("the board without the panel", () => {
         const r = card("compose()");
         const folds = foldsOf(present(plan.cards.get(pinNamed("compose()"))));
         await navigator.click([present(pinIds.get(pinNamed("compose()")))], { x: r.x + 100, y: r.y + DRAWDY_DRAG_BAR + folds[0][0] + 10 });
-        expect(pages(host).at(-1)).toContain(`class="r focus ctx" data-at="${folds[0][1]}"`);
+        expect(focusedLine(pages(host).at(-1))).toBe(folds[0][1]);
     });
 
     it("makes the PR card current on a click anywhere on it, and opens nothing: the card shows its whole description", async () => {
@@ -394,7 +401,7 @@ describe("the board without the panel", () => {
         expect(since(before)).toEqual(["command:scene:get-drawdy-elements"]);
     });
 
-    it("shows why Read all couldn't load as the panel says that failure, and logs it", async () => {
+    it("shows why the pane couldn't load the review as the panel says that failure, and logs it", async () => {
         const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
         const limited: Failure = { kind: "rate-limited", resetAt: null, token: "none" };
         const { navigator, pinIds, pinNamed, card, plan, shown } = setup({ panel: false, failure: limited });
@@ -407,8 +414,8 @@ describe("the board without the panel", () => {
     });
 });
 
-describe("View full file", () => {
-    /** Where a card's `View full file` row is, from its mark, as a click there arrives. */
+describe("View file", () => {
+    /** Where a card's `View file` row is, from its mark, as a click there arrives. */
     const fullRow = (env: ReturnType<typeof setup>, name: string) => {
         const id = present(env.pinIds.get(env.pinNamed(name)));
         const top = present(env.markAt(id).full);
@@ -431,22 +438,21 @@ describe("View full file", () => {
         expect(page).toContain('<span class="dir">src/</span><span class="base">compose.ts</span>');
         expect(page).toContain("<i>77</i>");
         expect(page).toContain('<p class="own focus"><i>18</i>');
-        // Where Read all opens: 24 right of the card, level with it, 720 wide, the full 640 tall.
+        // 24 right of the card, level with it, 720 wide, as tall as the screen allows under the toolbar.
         const r = card("compose()");
         const pane = placed(shown());
         expect([pane.x, pane.y, pane.width, pane.height]).toEqual([
-            expect.closeTo(host.camera.x + (r.x + r.width + VIEW.readAll.gap) * host.camera.zoom, 1),
+            expect.closeTo(host.camera.x + (r.x + r.width + VIEW.pane.gap) * host.camera.zoom, 1),
             expect.closeTo(host.camera.y + r.y * host.camera.zoom, 1),
-            VIEW.readAll.width,
-            VIEW.readAll.maxHeight,
+            VIEW.pane.width,
+            expect.closeTo((host.screen.height - VIEW.toolbar - 2 * VIEW.margin) / host.camera.zoom, 1),
         ]);
-        // ✕ and the drag handle are Read all's own.
         expect(buttonsOf(shown()).map((b) => b.domId)).toEqual([DRAG_HANDLE, CLOSE_BUTTON]);
         await navigator.closePopover();
         expect(popover.shown()).toBeNull();
     });
 
-    it("takes turns with Read all in one pane, which stays where it is", async () => {
+    it("opens from a fold row and from View file in one pane, which stays where it was dragged", async () => {
         const env = setup();
         const { navigator, popover, shown, card, plan, pinIds, pinNamed } = env;
         const r = card("compose()");
@@ -456,10 +462,11 @@ describe("View full file", () => {
         popover.drag({ type: "dragEnd", domElementId: DRAG_HANDLE, position: { canvasSpace: { x: r.x + 800, y: r.y + 120 } } });
         await settle();
         const dragged = placed(shown());
-        expect(pageOf(shown())).toContain('<span class="name">compose()</span>');
+        const row = present(plan.cards.get(pinNamed("compose()"))).rows[fold];
+        expect(focusedLine(pageOf(shown()))).toBe(row.kind === "fold" ? row.from : -1);
         const { id, at } = fullRow(env, "compose()");
         await navigator.click([id], at);
-        expect(pageOf(shown())).toContain('<span class="base">compose.ts</span>');
+        expect(focusedLine(pageOf(shown()))).toBe(18);
         expect([placed(shown()).x, placed(shown()).y]).toEqual([dragged.x, dragged.y]);
     });
 
@@ -483,12 +490,13 @@ describe("View full file", () => {
         expect(pageOf(shown())).toContain("<i>77</i>");
     });
 
-    it("shows why when GitHub doesn't send the file, and asks again on the next click", async () => {
+    it("shows the card's part of the diff when GitHub doesn't send the file, says why, and asks again on the next click", async () => {
         const env = setup({ read: async () => null });
         const { navigator, readFile, shown } = env;
         const { id, at } = fullRow(env, "toError()");
         await navigator.click([id], at);
-        expect(pageOf(shown())).toContain("PR Blackboard couldn&#39;t read this file from GitHub. Try again in a moment.");
+        expect(pageOf(shown())).toContain("GitHub didn&#39;t send the whole file, so here is the card&#39;s part of it. Try again in a moment.");
+        expect(pageOf(shown())).toContain('<div class="r focus add" data-at="4">');
         await navigator.click([id], at);
         expect(readFile).toHaveBeenCalledTimes(2);
     });
@@ -496,7 +504,6 @@ describe("View full file", () => {
     it.each<[string, (env: ReturnType<typeof setup>) => Promise<unknown>]>([
         ["closes the pane", (env) => env.navigator.closePopover()],
         ["clicks another card", (env) => env.navigator.click([present(env.pinIds.get(env.pinNamed("toError()")))], { x: env.card("toError()").x + 20, y: env.card("toError()").y + 30 })],
-        ["asks for Read all", (env) => env.navigator.readAll()],
         ["asks for the overview", (env) => env.navigator.overview()],
     ])("opens nothing when the reader %s while the file loads", async (_, act) => {
         const file = deferred<string>();
@@ -513,10 +520,10 @@ describe("View full file", () => {
 });
 
 describe("Description", () => {
-    it("makes the PR card current and flies the camera to it, clearing the selection and closing Read all first", async () => {
+    it("makes the PR card current and flies the camera to it, clearing the selection and closing the pane first", async () => {
         const { navigator, host, since, pinNamed, popover, card } = setup();
         await navigator.focus(pinNamed("compose()"));
-        await navigator.readAll();
+        await navigator.viewFile();
         expect(popover.shown()).not.toBeNull();
         const before = host.calls.length;
         await navigator.description();
@@ -567,11 +574,11 @@ describe("the overview", () => {
     });
 });
 
-describe("Read all on the board", () => {
-    it("shows the card's own header in the page, a drag handle and ✕ drawn over it, its frame in the theme Drawdy shows", async () => {
+describe("the pane on the board", () => {
+    it("shows the file's header in the page, a drag handle and ✕ drawn over it, its frame in the theme Drawdy shows", async () => {
         const { navigator, pinNamed, host, shown } = setup();
         await navigator.focus(pinNamed("compose()"));
-        await navigator.readAll();
+        await navigator.viewFile();
         const req = shown();
         // The box at the usable view's corner clips the pane, so it never covers Drawdy's toolbar or the panel.
         const clip = present(req.schema.styles, "the clip's styles");
@@ -590,9 +597,9 @@ describe("Read all on the board", () => {
             [DRAG_HANDLE, "grab"],
             [CLOSE_BUTTON, "pointer"],
         ]);
-        expect(buttons[0].styles?.height).toEqual([VIEW.readAll.header, "px"]);
+        expect(buttons[0].styles?.height).toEqual([VIEW.pane.header, "px"]);
         const page = pageOf(req);
-        expect(page).toContain('<header><span class="name">compose()</span>');
+        expect(page).toContain('<header><span class="path"><span class="dir">src/</span><span class="base">compose.ts</span>');
         expect(page).toContain(`padding-right: 56px`);
         // The page follows the reader's theme as the cards do; the frame around it is drawn in the one Drawdy shows, dark here.
         expect(host.styling.theme).toBe("dark");
@@ -604,7 +611,7 @@ describe("Read all on the board", () => {
     it("draws its frame again when the reader switches theme, the page kept, so its iframe doesn't reload", async () => {
         const { navigator, pinNamed, popover, host, shown } = setup();
         await navigator.focus(pinNamed("compose()"));
-        await navigator.readAll();
+        await navigator.viewFile();
         const before = shown();
         host.styling = { ...host.styling, theme: "light" };
         popover.retheme();
@@ -624,14 +631,14 @@ describe("Read all on the board", () => {
     it("pans and zooms with the board: each camera move places it beside its card again, scaled by the zoom", async () => {
         const { navigator, pinNamed, popover, card, shown } = setup();
         await navigator.focus(pinNamed("compose()"));
-        await navigator.readAll();
+        await navigator.viewFile();
         const r = card("compose()");
         for (const camera of [{ x: -1000, y: -200, zoom: 0.5 }, { x: 300, y: 40, zoom: 0.25 }]) {
             popover.follow(camera);
             await new Promise((done) => setTimeout(done, 20));
             const pane = placed(shown());
             expect([pane.x, pane.y, pane.scale]).toEqual([
-                expect.closeTo(camera.x + (r.x + r.width + VIEW.readAll.gap) * camera.zoom, 1),
+                expect.closeTo(camera.x + (r.x + r.width + VIEW.pane.gap) * camera.zoom, 1),
                 expect.closeTo(camera.y + r.y * camera.zoom, 1),
                 expect.closeTo(camera.zoom, 4),
             ]);
@@ -641,7 +648,7 @@ describe("Read all on the board", () => {
     it("moves with a drag of its header, grabbing while it lasts, keeps the header where it can be grabbed again, and opens beside its card again", async () => {
         const { navigator, pinNamed, popover, card, shown, host } = setup();
         await navigator.focus(pinNamed("compose()"));
-        await navigator.readAll();
+        await navigator.viewFile();
         const r = card("compose()");
         const { x, y, zoom } = host.camera;
         const at = (dx: number, dy: number) => ({ canvasSpace: { x: r.x + 900 + dx, y: r.y + 20 + dy } });
@@ -651,7 +658,7 @@ describe("Read all on the board", () => {
         await settle();
         expect(buttonsOf(shown())[0].styles?.cursor).toBe("grabbing");
         expect([placed(shown()).x, placed(shown()).y]).toEqual([
-            expect.closeTo(x + (r.x + r.width + VIEW.readAll.gap - 150) * zoom, 1),
+            expect.closeTo(x + (r.x + r.width + VIEW.pane.gap - 150) * zoom, 1),
             expect.closeTo(y + (r.y + 90) * zoom, 1),
         ]);
         // Far up and left: the header stops under the toolbar, 120 px of it on screen.
@@ -659,7 +666,7 @@ describe("Read all on the board", () => {
         popover.drag({ type: "dragEnd", domElementId: DRAG_HANDLE, position: at(-50_000, -50_000) });
         await settle();
         const kept = placed(shown());
-        expect([kept.x, kept.y]).toEqual([expect.closeTo(120 - (VIEW.readAll.width - VIEW.readAll.close) * zoom, 1), expect.closeTo(VIEW.toolbar, 1)]);
+        expect([kept.x, kept.y]).toEqual([expect.closeTo(120 - (VIEW.pane.width - VIEW.pane.close) * zoom, 1), expect.closeTo(VIEW.toolbar, 1)]);
         expect(buttonsOf(shown())[0].styles?.cursor).toBe("grab");
         // After the drop it moves with the board from where it was dropped.
         popover.follow({ x: x + 100, y, zoom });
@@ -667,8 +674,8 @@ describe("Read all on the board", () => {
         expect(placed(shown()).x).toBeCloseTo(kept.x + 100, 1);
         // Closed and opened again, it opens beside its card.
         await navigator.closePopover();
-        await navigator.readAll();
-        expect(placed(shown()).x).toBeCloseTo(host.camera.x + (r.x + r.width + VIEW.readAll.gap) * host.camera.zoom, 1);
+        await navigator.viewFile();
+        expect(placed(shown()).x).toBeCloseTo(host.camera.x + (r.x + r.width + VIEW.pane.gap) * host.camera.zoom, 1);
     });
 
     it("first brings the camera to zoom 0.8 to 1 when it opens from a board zoomed out, then stays put while it opens", async () => {
@@ -676,13 +683,13 @@ describe("Read all on the board", () => {
         Object.assign(host.camera, { x: 0, y: 0, zoom: 0.3 });
         await navigator.focus(pinNamed("compose()"));
         const before = host.calls.length;
-        await navigator.readAll();
+        await navigator.viewFile();
         const calls = since(before);
         expect(calls.indexOf("command:camera:fly-to-rect")).toBeLessThan(calls.indexOf("command:dom:upsert-floating-element"));
         expect(host.camera.zoom).toBeGreaterThanOrEqual(VIEW.minZoom);
         await navigator.closePopover();
         const again = host.calls.length;
-        await navigator.readAll();
+        await navigator.viewFile();
         expect(since(again)).not.toContain("command:camera:fly-to-rect");
     });
 
@@ -690,9 +697,9 @@ describe("Read all on the board", () => {
         const { navigator, host, pinNamed, since } = setup();
         await navigator.focus(pinNamed("compose()"));
         const before = host.calls.length;
-        await navigator.readAll();
+        await navigator.viewFile();
         expect(since(before).filter((t) => t === "subscription:camera:moved-rapid")).toHaveLength(1);
-        await navigator.readAll();
+        await navigator.viewFile();
         expect(since(before).filter((t) => t === "subscription:camera:moved-rapid")).toHaveLength(1);
         await navigator.closePopover();
         expect(since(before)).toContain("command:subscription:remove");

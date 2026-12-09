@@ -24,7 +24,7 @@ const webviewToDriver = z.discriminatedUnion("type", [
     z.object({ type: z.literal("overview") }),
     z.object({ type: z.literal("description") }),
     z.object({ type: z.literal("follow"), link: z.string() }),
-    z.object({ type: z.literal("read-all") }),
+    z.object({ type: z.literal("view-file") }),
     z.object({ type: z.literal("rebuild") }),
     z.object({ type: z.literal("clear") }),
     z.object({ type: z.literal("close") }),

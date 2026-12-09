@@ -37,9 +37,25 @@ describe.each([
         expect(strings.length).toBeGreaterThan(0);
         expect(strings).toEqual(strings.map(({ link }) => ({ link, bends: true, elbow: undefined, rough: false, free: false, bound: true })));
         expect([...pinIds.values()].every((id) => cardAt.has(id))).toBe(true);
-        expect(elements.every((e) => e.type === "component" || e.type === "arrow" || e.type === "text")).toBe(true);
+        expect(elements.every((e) => e.type === "component" || e.type === "arrow" || e.type === "text" || e.type === "shape")).toBe(true);
         // Nothing is grouped: a click on a card selects that card alone.
         expect(elements.every((e) => !("groupId" in e))).toBe(true);
+    });
+});
+
+describe("a file's frame", () => {
+    it("comes first, under the cards: a thin rect with no fill, its path above the cards in mono, both marked with the file", async () => {
+        const review = await reviewOf(twoThreads());
+        const plan = planBoard(review);
+        const elements = reviewElements(review, plan, idsFrom("e"));
+        const files = elements.flatMap((e, i) => (e.meta?.prBlackboard?.part === "file" ? [{ e, i }] : []));
+        const firstCard = elements.findIndex((e) => e.type === "component");
+        expect(plan.frames.length).toBeGreaterThan(0);
+        expect(files.length).toBe(2 * plan.frames.length);
+        expect(files.every(({ i }) => i < firstCard)).toBe(true);
+        const [rect, caption] = files.map(({ e }) => e);
+        expect(rect).toMatchObject({ type: "shape", componentType: "rect", ...plan.frames[0].rect, fillColor: "transparent", strokeWidth: 1, roughness: 0, meta: { prBlackboard: { part: "file", path: plan.frames[0].path } } });
+        expect(caption).toMatchObject({ type: "text", text: plan.frames[0].caption.text, fontFamily: "mono", meta: { prBlackboard: { part: "file", path: plan.frames[0].path } } });
     });
 });
 

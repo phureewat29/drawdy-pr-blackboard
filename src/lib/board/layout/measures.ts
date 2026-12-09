@@ -8,6 +8,8 @@ import { CARD } from "../card/grid.ts";
  *   stack a second lane.
  * - `maxDrop`: how far below its band's top a card may sit to be level with the row that calls it: about one card.
  * - `restTestSpacing`: before a test right after its card, room for a string and its label.
+ * - `fileGap`: between files and between lines in the bottom row, room for two files' frames.
+ * - `frame`: a file's frame stands `pad` round its cards and `caption` above them, its path `fontSize` high.
  * - `label`: `flat` and `steep` run from a flat or steep string to its label's near edge.
  * - `header`: strings meet a card's side at its header's middle.
  * - `sag`: a string across hangs at its middle by `share` of its length, from `min` to `max`.
@@ -32,6 +34,8 @@ export const LAYOUT = {
     maxDrop: 400,
     restSpacing: 48,
     restTestSpacing: 160,
+    fileGap: 96,
+    frame: { pad: 16, caption: 44, fontSize: 16 },
     minRowWidth: 2800,
     label: { size: 16, height: 22, flat: 6, steep: 10 },
     header: CARD.header / 2,

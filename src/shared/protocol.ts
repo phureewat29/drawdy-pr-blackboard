@@ -42,7 +42,6 @@ export type CodeCard = {
     /** `src/hono-base.ts · 411–471`. */
     where: string;
     links: LinkKindRow[];
-    canReadAll: boolean;
 };
 
 /** `description` is the whole description as HTML, null when the PR has none. */
@@ -168,12 +167,12 @@ export type WebviewToDriver =
     /** Also flies the camera to the PR card. */
     | { type: "description" }
     | { type: "follow"; link: string }
-    | { type: "read-all" }
+    | { type: "view-file" }
     /** In the old board's place. */
     | { type: "rebuild" }
     /** Takes the board off the canvas, then goes where Back goes. */
     | { type: "clear" }
-    /** Closes Read all: Esc in the panel. */
+    /** Closes View file's pane: Esc in the panel. */
     | { type: "close" }
     | { type: "token" }
     /** While loading, cancels the open first, pinning nothing. The board stays. */

@@ -40,7 +40,7 @@ describe("parseRepoUrl", () => {
     });
 
     it("keeps GitHub's case", () => {
-        expect(parseRepoUrl("https://github.com/zentryHQ/Drawdy-App/pulls")).toEqual({ owner: "zentryHQ", name: "Drawdy-App" });
+        expect(parseRepoUrl("https://github.com/NorthwindHQ/Ledger-App/pulls")).toEqual({ owner: "NorthwindHQ", name: "Ledger-App" });
     });
 
     it.each(["acme", "acme/billing/pulls", "https://gitlab.com/acme/billing", "acme/billing#12", "github.com/acme", "https://github.com/orgs/acme/repositories", "https://github.com/settings/tokens", "acme/.git", ""])(
@@ -53,7 +53,7 @@ describe("parseRepoUrl", () => {
 
 describe("sameRepo", () => {
     it("matches names whatever the case, as GitHub does", () => {
-        expect(sameRepo({ owner: "zentryHQ", name: "drawdy" }, "zentryhq", "Drawdy")).toBe(true);
-        expect(sameRepo({ owner: "zentryHQ", name: "drawdy" }, "zentryhq", "xoxona")).toBe(false);
+        expect(sameRepo({ owner: "NorthwindHQ", name: "ledger" }, "northwindhq", "Ledger")).toBe(true);
+        expect(sameRepo({ owner: "NorthwindHQ", name: "ledger" }, "northwindhq", "billing")).toBe(false);
     });
 });

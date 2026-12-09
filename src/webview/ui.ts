@@ -39,7 +39,7 @@ export type Act =
     | "description"
     | "previous"
     | "next"
-    | "read-all"
+    | "view-file"
     | "follow";
 
 type TokenUi = { replacing: boolean; steps: boolean; guide: boolean; removing: boolean; removed: boolean; topics: readonly string[] };

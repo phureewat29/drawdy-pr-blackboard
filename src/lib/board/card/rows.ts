@@ -181,7 +181,7 @@ const testRows = (pin: FilePin, review: Pick<Review, "files">): Row[] => {
         { open: [], rows: [] }
     );
     const more = cases.length - shown.length;
-    return [...rows, { kind: "info", text: more > 0 ? `${plural(more, "more case")} · Read all` : "Test code · Read all", readAll: true }];
+    return more > 0 ? [...rows, { kind: "info", text: plural(more, "more case") }] : rows;
 };
 
 export const rowsOf = (pin: CodePin, review: CardInput): Row[] => {

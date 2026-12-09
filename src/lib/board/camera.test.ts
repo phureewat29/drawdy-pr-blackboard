@@ -7,7 +7,7 @@ import { nameRect } from "./card.ts";
 import { planBoard, type BoardPlan } from "./layout.ts";
 import type { Rect, Size } from "../core/geometry.ts";
 import { stepsOf } from "./steps.ts";
-import { VIEW, dragLimit, overviewBounds, overviewCamera, readAllCamera, readAllFrame, readAllRect, stepCamera, usable, type Camera } from "./camera.ts";
+import { VIEW, dragLimit, overviewBounds, overviewCamera, paneFrame, paneOpening, stepCamera, usable, type Camera } from "./camera.ts";
 
 const hono = loaded(async () => {
     const review = await reviewOf(honoFixture());
@@ -63,42 +63,59 @@ describe.each(SCREENS)("the camera at $width × $height", (screen) => {
         expect(stepCamera(card, screen, { ...viewport, width: viewport.width * 3, height: viewport.height * 3 }, linkedTo(pin), [])).not.toBeNull();
     });
 
-    it("opens Read all readable: from zoom 0.3, or with no room for it, the camera first shows it and the card's right 240 at 0.8 to 1", () => {
+    it("opens View file from its top: from zoom 0.3, from past the card, or with no camera, the pane's top under the toolbar, the pane and the card's right 240 whole, at 0.8 to 1", () => {
         const card = { x: 2000, y: 500, width: 600, height: 400 };
-        const pane = readAllRect(card, 2000);
-        const wanted = { x: card.x + card.width - 240, y: card.y, width: 240 + VIEW.readAll.gap + pane.width, height: pane.height };
         const far = { x: 0, y: 0, width: screen.width / 0.3, height: screen.height / 0.3 };
         // At zoom 1, the card's right edge just left of the view.
         const past = { x: card.x + card.width + 10, y: card.y - 200, width: screen.width, height: screen.height };
         const opened = Object.entries({ far, past, none: null }).map(([from, viewport]) => {
-            const camera = present(readAllCamera(card, pane, screen, viewport));
+            const { pane, camera } = paneOpening(card, 5000, screen, viewport);
+            const flown = present(camera);
+            const wanted = { x: card.x + card.width - 240, y: card.y, width: 240 + VIEW.pane.gap + pane.width, height: pane.height };
+            const landed = { ...flown.rect, width: screen.width / flown.zoom, height: screen.height / flown.zoom };
             return {
                 from,
-                zoomed: camera.zoom >= VIEW.minZoom && camera.zoom <= VIEW.maxZoom,
-                shown: whole(camera, wanted),
+                zoomed: flown.zoom >= VIEW.minZoom && flown.zoom <= VIEW.maxZoom,
+                top: onScreen(flown, pane).top - (view.y + VIEW.margin),
+                tall: pane.height * flown.zoom - (view.height - 2 * VIEW.margin),
+                shown: whole(flown, wanted),
                 // Where it lands, it opens without moving again.
-                still: readAllCamera(card, pane, screen, { ...camera.rect, width: screen.width / camera.zoom, height: screen.height / camera.zoom }) === null,
+                still: paneOpening(card, 5000, screen, landed).camera === null,
             };
         });
-        expect(opened).toEqual(["far", "past", "none"].map((from) => ({ from, zoomed: true, shown: true, still: true })));
+        expect(opened).toEqual(["far", "past", "none"].map((from) => ({ from, zoomed: true, top: expect.closeTo(0, 3), tall: expect.closeTo(0, 3), shown: true, still: true })));
     });
 
-    it("leaves the camera where it is when Read all already reads, at zoom 0.8 to 1 with room", () => {
+    it("keeps the reader's zoom and the camera's left edge where the pane and the card's right 240 fit across, and moves the pane's top under the toolbar", () => {
         const card = { x: 100, y: 200, width: 300, height: 200 };
         const zoom = 0.8;
         // The card's right 240 and the pane, 984 wide in canvas units, fit at 0.8 on both screens.
-        const viewport = { x: card.x + card.width - 250, y: 0, width: screen.width / zoom, height: screen.height / zoom };
-        expect(readAllCamera(card, readAllRect(card, 300), screen, viewport)).toBeNull();
-        expect(readAllCamera(card, readAllRect(card, 300), screen, { ...viewport, width: screen.width / 1.5, height: screen.height / 1.5 })).not.toBeNull();
-        expect(readAllCamera(card, readAllRect(card, 300), screen, { ...viewport, x: viewport.x + 100 })).not.toBeNull();
+        const viewport = { x: card.x + card.width - 240 - VIEW.margin / zoom - 20, y: 0, width: screen.width / zoom, height: screen.height / zoom };
+        const { camera } = paneOpening(card, 300, screen, viewport);
+        expect([camera?.zoom, camera?.rect.x, present(camera).rect.y + (VIEW.toolbar + VIEW.margin) / zoom]).toEqual([zoom, viewport.x, expect.closeTo(card.y, 6)]);
+        expect(paneOpening(card, 300, screen, { ...viewport, y: present(camera).rect.y }).camera).toBeNull();
+        expect(paneOpening(card, 300, screen, { ...viewport, x: viewport.x + 120 }).camera?.rect.x).toBeCloseTo(card.x + card.width - 240 - VIEW.margin / zoom, 6);
     });
 });
 
-describe("Read all on the board", () => {
-    it("sits 24 right of its card, top level with it, 720 wide in canvas units, as tall as its page up to 640", () => {
+describe("View file's pane", () => {
+    it("sits 24 right of its card, top level with it, 720 wide in canvas units, as tall as its page up to the usable view less its margins", () => {
         const card = { x: 100, y: 200, width: 500, height: 300 };
-        expect(readAllRect(card, 150.2)).toEqual({ x: 624, y: 200, width: 720, height: 151 });
-        expect(readAllRect(card, 5000).height).toBe(640);
+        const screen = { width: 1600, height: 1000 };
+        expect(paneOpening(card, 150.2, screen, null).pane).toEqual({ x: 624, y: 200, width: 720, height: 151 });
+        expect(paneOpening(card, 5000, screen, null).pane.height).toBe(1000 - VIEW.toolbar - 2 * VIEW.margin);
+        const half = { x: 0, y: 0, width: screen.width / 0.8, height: screen.height / 0.8 };
+        expect(paneOpening(card, 5000, screen, half).pane.height).toBeCloseTo((1000 - VIEW.toolbar - 2 * VIEW.margin) / 0.8, 6);
+    });
+
+    it("shows the pane's right edge on a screen too narrow for the card's edge beside it, and its left on one too narrow for the pane", () => {
+        const card = { x: 100, y: 200, width: 500, height: 300 };
+        const right = paneOpening(card, 5000, { width: 1100, height: 800 }, null);
+        const r = present(right.camera);
+        expect(r.zoom).toBe(VIEW.minZoom);
+        expect(r.rect.x + usable({ width: 1100, height: 800 }).width / r.zoom).toBeCloseTo(right.pane.x + right.pane.width + VIEW.margin / r.zoom, 6);
+        const left = paneOpening(card, 5000, { width: 1000, height: 800 }, null);
+        expect(present(left.camera).rect.x).toBeCloseTo(left.pane.x - VIEW.margin / VIEW.minZoom, 6);
     });
 
     it.each(SCREENS.flatMap((screen) => [0.3, 0.8, 1, 1.5].map((zoom) => ({ ...screen, zoom }))))(
@@ -106,7 +123,7 @@ describe("Read all on the board", () => {
         ({ zoom, ...screen }) => {
             const size = { width: 720, height: 500 };
             const at = { x: 410.5, y: 233.25 };
-            const { clip, transform } = readAllFrame(at, zoom, size, screen);
+            const { clip, transform } = paneFrame(at, zoom, size, screen);
             expect(clip).toEqual(usable(screen));
             const [, tx, ty, scale] = present(/^translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)$/.exec(transform)).map(Number);
             // CSS scales about the box's middle: its top-left lands at the clip's corner, plus the translation, plus what scaling moved it.
@@ -249,7 +266,7 @@ describe("the overview", () => {
 
     it.each(SCREENS)("shows the whole board, centred in the usable view ($width × $height)", (screen) => {
         const bounds = present(overviewBounds(codeOf(hono().plan), prOf(hono().plan)));
-        expect(bounds).toEqual({ x: 0, y: 0, width: 4369, height: 1606 });
+        expect(bounds).toEqual({ x: 0, y: 0, width: 4369, height: 1586 });
         const camera = overviewCamera(bounds, screen);
         const view = usable(screen);
         const box = onScreen(camera, bounds);

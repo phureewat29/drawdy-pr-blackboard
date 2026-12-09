@@ -133,9 +133,9 @@ const isMemberName = (node: ts.Identifier) =>
 
 const EFFECTS = new Set(["fetch", "document", "window", "localStorage", "sessionStorage", "navigator", "setTimeout", "setInterval", "requestAnimationFrame", "postMessage", "performance"]);
 
-/** Read all's script runs in the reader's page, not in lib: its text is what lib builds. */
+/** View file's script runs in the reader's page, not in lib: its text is what lib builds. */
 const isPageScript = (node: ts.Node): boolean =>
-    (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) && node.name !== undefined && ts.isIdentifier(node.name) && node.name.text === "readAllScript";
+    (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) && node.name !== undefined && ts.isIdentifier(node.name) && node.name.text === "paneScript";
 
 const effectOf = (node: ts.Node, source: ts.SourceFile): string | null => {
     if (ts.isIdentifier(node) && EFFECTS.has(node.text) && !isMemberName(node)) return node.text;

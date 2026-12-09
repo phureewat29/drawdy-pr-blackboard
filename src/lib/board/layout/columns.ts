@@ -156,15 +156,22 @@ const reaches = (placed: ReadonlyMap<string, Rect>, id: string, rect: Rect, targ
     return a.y > z.y && pathClears(stringPath(a, upBends(a, z), z), othersThan(placed, id).filter((r) => r !== target), LAYOUT.clearance);
 };
 
-// Each card centred under the cards it links to when a string can rise from there, else under each of them in turn.
+/**
+ * Each card centred under the cards it links to when a string can rise from there, else under each of them in turn; a
+ * card that links to none starts under its file's first card.
+ */
 const placeRowUnder = (sheet: Sheet, placed: ReadonlyMap<string, Rect>, b: number, members: readonly string[]): Laid => {
     const under = sheet.code.filter((p) => p.lane === "under" && p.band === b);
     if (under.length === 0) return [];
     const top = lowest(placed) + LAYOUT.underGap;
     const coveredBy = (p: CodePin) => sortBy(sheet.review.links.filter((l) => l.from === p.id && members.includes(l.to)).map((l) => getOrThrow(placed, l.to)), [(r) => r.x]);
+    const fileLeft = (p: CodePin) => Math.min(...members.filter((id) => sheet.pinOf(id).path === p.path).map((id) => getOrThrow(placed, id).x));
     const centredUnder = (p: CodePin, xs: readonly number[]) => sum(xs) / Math.max(1, xs.length) - sheet.sizeOf(p.id).width / 2;
-    const wantedX = (p: CodePin) => centredUnder(p, coveredBy(p).map((r) => centreOf(r).x));
-    const row = sortBy(under, [wantedX, (p) => p.path]).reduce<{ id: string; x: number; rect: Rect }[]>((laid, p) => {
+    const wantedX = (p: CodePin) => {
+        const covered = coveredBy(p);
+        return covered.length > 0 ? centredUnder(p, covered.map((r) => centreOf(r).x)) : fileLeft(p);
+    };
+    const row = sortBy(under, [wantedX, (p) => p.path, (p) => p.from]).reduce<{ id: string; x: number; rect: Rect }[]>((laid, p) => {
         const placedNow = placedWith(placed, laid);
         const before = laid.at(-1);
         const edge = before ? before.x + sheet.sizeOf(before.id).width : -Infinity;
@@ -191,26 +198,39 @@ const placeBand = (sheet: Sheet, placed: ReadonlyMap<string, Rect>, b: number): 
     return [...flow, ...placeRowUnder(sheet, placedWith(placed, flow), b, members)];
 };
 
+type Spot = { id: string; x: number; top: number; right: number; bottom: number };
+
+/**
+ * File by file in `laneRank` order, each test after the file whose card it covers. A file's cards keep to one line when
+ * one holds them, and files and lines stand `fileGap` apart, room for a file's frame.
+ */
 const placeBottomRow = (sheet: Sheet, placed: ReadonlyMap<string, Rect>): Laid => {
     const rest = sheet.code.filter((p) => p.lane === "rest");
     const rank = (k: number) => (p: CodePin) => laneRank(p, sheet.review.files)[k];
     const ranked = sortBy(rest, [rank(0), rank(1), rank(2)]);
     const covers = (t: CodePin) => sheet.review.links.find((l) => l.from === t.id && l.kind === "tests" && rest.some((p) => p.id === l.to))?.to;
-    const sequence = ranked.flatMap((p) => (p.kind === "test" && covers(p) ? [] : [p, ...ranked.filter((t) => t.kind === "test" && covers(t) === p.id)]));
+    const runs = ranked
+        .filter((p) => !(p.kind === "test" && covers(p)))
+        .reduce<CodePin[][]>((done, p) => {
+            const last = done.at(-1);
+            return last && last[0].path === p.path ? [...done.slice(0, -1), [...last, p]] : [...done, [p]];
+        }, []);
+    const items = runs.flatMap((run) => {
+        const tests = ranked.filter((t) => t.kind === "test" && run.some((p) => covers(t) === p.id));
+        const file = [...run.map((p, i) => ({ p, gap: i === 0 ? LAYOUT.fileGap : LAYOUT.restSpacing })), ...tests.map((p) => ({ p, gap: LAYOUT.restTestSpacing }))];
+        const width = sum(file.map(({ p, gap }, i) => (i === 0 ? 0 : gap) + sheet.sizeOf(p.id).width));
+        return file.map((item, i) => ({ ...item, file: i === 0 ? width : null }));
+    });
     const rowRight = sheet.codeLeft + Math.max(LAYOUT.minRowWidth, widest(placed) - sheet.codeLeft);
     const firstTop = placed.size === 0 ? 0 : lowest(placed) + LAYOUT.bandGap;
-    const gapBefore = (p: CodePin, i: number): number => {
-        if (i === 0) return 0;
-        return p.kind === "test" && covers(p) === sequence[i - 1].id ? LAYOUT.restTestSpacing : LAYOUT.restSpacing;
-    };
-    const laid = sequence.reduce<{ id: string; x: number; top: number; right: number; bottom: number }[]>((done, p, i) => {
-        const row = done.at(-1) ?? { right: sheet.codeLeft, top: firstTop, bottom: firstTop };
+    const laid = items.reduce<Spot[]>((done, { p, gap, file }) => {
         const size = sheet.sizeOf(p.id);
-        const gap = gapBefore(p, i);
-        const wraps = i > 0 && row.right + gap + size.width > rowRight;
-        const x = wraps ? sheet.codeLeft : row.right + gap;
-        const top = wraps ? row.bottom + LAYOUT.restSpacing : row.top;
-        return [...done, { id: p.id, x, top, right: x + size.width, bottom: Math.max(row.bottom, top + size.height) }];
+        const line = done.at(-1);
+        if (!line) return [{ id: p.id, x: sheet.codeLeft, top: firstTop, right: sheet.codeLeft + size.width, bottom: firstTop + size.height }];
+        const wraps = line.right + gap + (file ?? size.width) > rowRight;
+        const x = wraps ? sheet.codeLeft : line.right + gap;
+        const top = wraps ? line.bottom + (file === null ? LAYOUT.restSpacing : LAYOUT.fileGap) : line.top;
+        return [...done, { id: p.id, x, top, right: x + size.width, bottom: Math.max(wraps ? 0 : line.bottom, top + size.height) }];
     }, []);
     return laid.map(({ id, x, top }) => ({ id, rect: rectAt(sheet, id, x, top) }));
 };

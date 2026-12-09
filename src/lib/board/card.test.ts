@@ -3,7 +3,7 @@ import { present } from "../../test/result.ts";
 import { loaded } from "../../test/suite.ts";
 import { excalidrawFixture, honoFixture, reviewOf } from "../../test/fixture.ts";
 import { twoThreads } from "../../test/synthetic.ts";
-import { cardHtml, foldAt, foldsOf, fullFileRow, linkGroups, pinCard, prCard, prCardHtml, readAllOf, unpinnedText } from "./card.ts";
+import { cardHtml, filePane, foldAt, foldsOf, linkGroups, pinCard, prCard, prCardHtml, unpinnedText, viewFileRow } from "./card.ts";
 import { CARD, headerName, type Row } from "./card/grid.ts";
 import { BOARD_CARD_SCRIPT } from "./card/html.ts";
 import { changedStretches } from "./card/lines.ts";
@@ -20,7 +20,7 @@ const card = (name: string) => pinCard(pin(name), review());
 const SIGN = { add: "+", del: "−", ctx: " " } satisfies Record<DiffLine["t"], string>;
 const text = (r: Row): string => {
     if (r.kind === "line") return `${SIGN[r.line.t]}${r.call ? "→" : " "}${r.line.n ?? r.line.o}`;
-    return r.kind === "fold" ? `⋯${r.count}${r.tail ? " Read all" : ""}` : r.kind;
+    return r.kind === "fold" ? `⋯${r.count}${r.tail ? " last" : ""}` : r.kind;
 };
 
 describe("change cards", () => {
@@ -28,7 +28,7 @@ describe("change cards", () => {
 
     it("keep the first line, the changes with two lines around, and every call row, folding the rest", () => {
         expect(dispatch().rows.map(text)).toEqual([
-            "  411", "⋯4", "  416", "⋯25", " →442", "⋯6", "  449", "  450", "− 450", "+→451", "  452", "  453", "  454", " →455", "⋯12", " →468", "⋯3 Read all", "full",
+            "  411", "⋯4", "  416", "⋯25", " →442", "⋯6", "  449", "  450", "− 450", "+→451", "  452", "  453", "  454", " →455", "⋯12", " →468", "⋯3 last", "full",
         ]);
         expect(dispatch().rows.length).toBeLessThanOrEqual(CARD.maxRows);
     });
@@ -41,7 +41,7 @@ describe("change cards", () => {
         expect(compose.kind === "line" && compose.line.n).toBe(455);
     });
 
-    it("list their fold rows by top and the line Read all opens at, so a click finds them from the card's mark", () => {
+    it("list their fold rows by top and the line View file opens at, so a click finds them from the card's mark", () => {
         const folds = foldsOf(dispatch());
         expect(folds.map(([y]) => (y - CARD.header) / CARD.row)).toEqual(dispatch().rows.flatMap((r, i) => (r.kind === "fold" ? [i] : [])));
         expect(folds[0][1]).toBe(412);
@@ -64,7 +64,7 @@ describe("folds", () => {
     const boards = loaded(() => Promise.all([honoFixture(), excalidrawFixture(), twoThreads()].map(reviewOf)));
 
     it("never fold a single line, at the end of a card too: it shows in the fold's place", () => {
-        const single = boards().flatMap((r) => r.pins.filter((x) => x.kind !== "pr").flatMap((p) => pinCard(p, r).rows.filter((row) => row.kind === "fold" && !row.cut && row.count === 1)));
+        const single = boards().flatMap((r) => r.pins.filter((x) => x.kind !== "pr").flatMap((p) => pinCard(p, r).rows.filter((row) => row.kind === "fold" && row.count === 1)));
         expect(single).toEqual([]);
     });
 });
@@ -91,11 +91,11 @@ describe("header names", () => {
         expect(headerName({ ...pin("compose.test.ts"), name: "test_model_context_server_protocol_config_flow.py", path: "tests/test_model_context_server_protocol_config_flow.py" }, 480)).toBe("test_model_context_server_protocol_config_flow.py");
     });
 
-    it("cut only on the card: Read all keeps the whole name", () => {
+    it("cut only on the card: View file names the file", () => {
         const p = { ...pin("toError()"), name: "ModelContextServerProtocolConfigFlow.async_step_user()", path: "a/config_flow.py" };
         const narrow = { ...card("toError()"), width: 480 };
         expect(cardHtml(narrow, p)).toContain('<span class="name">async_step_user()</span>');
-        expect(readAllOf(p, { ...review(), files: [] }, null).html).toContain('<span class="name">ModelContextServerProtocolConfigFlow.async_step_user()</span>');
+        expect(filePane(p, { ...review(), files: [] }, null, null).html).toContain('<span class="dir">a/</span><span class="base">config_flow.py</span>');
     });
 
     it("widen a Python, Go, Rust or Java card to fit its whole name, up to 880, so a short type stays", () => {
@@ -121,9 +121,9 @@ describe("a class card", () => {
         });
         const named = (name: string) => present(flow.pins.find((p): p is CodePin => p.kind !== "pr" && p.name === name));
         expect(flow.pins.map((p) => p.name)).toEqual(expect.arrayContaining(["class Flow", "Flow.first()", "Flow.second()"]));
-        expect(pinCard(named("class Flow"), flow).rows.map(text)).toEqual(["+ 1", "+ 2", "⋯6 Read all", "full"]);
+        expect(pinCard(named("class Flow"), flow).rows.map(text)).toEqual(["+ 1", "+ 2", "⋯6 last", "full"]);
         expect(pinCard(named("Flow.first()"), flow).rows.map(text)).toEqual(["+ 4", "+→5", "full"]);
-        // Without the nested cards on the board, the class shows all its lines: the whole file, so no View full file.
+        // Without the nested cards on the board, the class shows all its lines: the whole file, so no View file.
         expect(pinCard(named("class Flow"), { ...flow, pins: [named("class Flow")] }).rows.map(text)).toEqual(["+ 1", "+ 2", "+ 3", "+ 4", "+ 5", "+ 6", "+ 7", "+ 8"]);
     });
 });
@@ -151,13 +151,16 @@ describe("card headers", () => {
         expect(html("#dispatch()")).not.toContain('class="chip');
     });
 
-    it("end with the counts: no link, since nothing on a card can open a page", () => {
-        expect(html("compose()")).toMatch(/<span class="counts">.*<\/span><\/header>/);
+    it("end their top line with the counts: no link, since nothing on a card can open a page", () => {
+        expect(html("compose()")).toMatch(/<span class="counts">.*<\/span><\/div><div class="file">/);
         expect(html("compose()")).not.toContain("↗");
     });
 
-    it("name the file by its path in the repo", () => {
-        expect(html("compose()")).toContain('<span class="where">src/compose.ts · 18–77</span>');
+    it("name the file under the card's name, its folder giving way first so the file's own name always shows", () => {
+        expect(html("compose()")).toContain('<div class="file"><span class="dir">src/</span><span class="base">compose.ts</span><span class="lines"> · 18–77</span></div>');
+        expect(html("compose.test.ts")).toContain('<div class="file"><span class="dir">src/</span><span class="base">compose.test.ts</span></div>');
+        expect(html("compose()")).toContain("header .file .dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; }");
+        expect(html("compose()")).toContain("header .file .base { flex: none;");
     });
 
     it("carry both themes and show the one the reader's frame prefers, so each reader sees their own, live as they switch", () => {
@@ -193,14 +196,14 @@ describe("other cards", () => {
         expect(html).not.toContain("<b>+</b>");
     });
 
-    it("show an unchanged caller from a file the pull request leaves alone: its code, on the card and in Read all", () => {
+    it("show an unchanged caller from a file the pull request leaves alone: its code, on the card and in View file", () => {
         const fetch = pin("fetch()");
         const elsewhere = { ...review(), files: review().files.filter((f) => f.path !== fetch.path) };
         const rows = pinCard(fetch, elsewhere).rows;
         expect(rows.some((r) => r.kind === "info")).toBe(false);
         expect(rows.map(text)).toEqual(card("fetch()").rows.map(text));
-        expect(readAllOf(fetch, elsewhere, null).html).toContain("fetch");
-        expect(readAllOf(fetch, elsewhere, null).html).not.toContain("couldn't read");
+        expect(filePane(fetch, elsewhere, null, null).html).toContain("fetch");
+        expect(filePane(fetch, elsewhere, null, null).html).toContain('<div class="plain">');
     });
 
     it("fold tests to their case names, each with its bare line number in the gutter, cases nested under their group", () => {
@@ -215,21 +218,26 @@ describe("other cards", () => {
         expect(html).toContain('<span style="padding-left:12px">');
     });
 
-    it("end in Read all whenever they hide code: a test card's bodies, or the end of a line cut at the card's edge", () => {
-        const last = (name: string) => present(card(name).rows.filter((r) => r.kind !== "full").pop());
-        expect(last("compose.test.ts")).toEqual({ kind: "info", text: "Test code · Read all", readAll: true });
-        // ⋯, then what it hides, then Read all underlined; View full file follows.
-        const readAllRow = /<div class="fold( cases)?"><span class="dots">⋯<\/span> [^<]+ · <span class="ra">Read all<\/span><\/div><div class="fold full( cases)?">/;
-        expect(["compose.test.ts", "toError()", "compose()"].filter((name) => !readAllRow.test(cardHtml(card(name), pin(name))))).toEqual([]);
-        expect(last("hono.test.ts")).toMatchObject({ kind: "info", readAll: true });
-        // toError()'s one changed line runs past an 880-wide card; Read all opens at it.
+    it("end in View file alone whenever they hide code: a test card's bodies, folded lines, or a line cut at the card's edge", () => {
+        const ends = ["compose.test.ts", "hono.test.ts", "toError()", "compose()"].map((name) => [name, card(name).rows.at(-1)?.kind, cardHtml(card(name), pin(name)).split('class="link"').length - 1 - foldsOf(card(name)).length]);
+        expect(ends).toEqual(ends.map(([name]) => [name, "full", 1]));
+        // A test card ends at its cases: View file shows the test code.
+        expect(card("compose.test.ts").rows.filter((r) => r.kind === "info")).toEqual([]);
+        expect(cardHtml(card("compose.test.ts"), pin("compose.test.ts"))).not.toContain("Read all");
+        // A fold reads what it hides, underlined, the last one too.
+        expect(cardHtml(card("compose()"), pin("compose()"))).toMatch(/<div class="fold"><span class="dots">⋯<\/span> <span class="link">16 lines<\/span><\/div><div class="fold full">/);
+        // toError()'s one changed line runs past an 880-wide card, which shows the rest of its file whole.
         const toError = card("toError()");
         expect(toError.width).toBe(CARD.maxWidth);
-        expect(last("toError()")).toMatchObject({ kind: "fold", tail: true, cut: true, count: 1, from: 5 });
-        // Its last row but one, over View full file.
-        expect(foldsOf(toError)).toEqual([[CARD.header + (toError.rows.length - 2) * CARD.row, 5]]);
-        expect(cardHtml(toError, pin("toError()"))).toContain('1 line cut short · <span class="ra">Read all</span>');
-        expect(card("#handleError()").rows.some((r) => r.kind === "fold" && r.cut)).toBe(false);
+        expect(foldsOf(toError)).toEqual([]);
+        expect(cardHtml(toError, pin("toError()"))).not.toContain("cut short");
+    });
+
+    it("say how many more cases a test card leaves out, as a line of their own", () => {
+        const f = present(review().files.find((x) => x.path === "src/compose.test.ts"));
+        const many = { ...review(), files: review().files.map((x) => (x === f ? { ...x, cases: Array.from({ length: CARD.maxCases + 3 }, (_, i) => ({ ...f.cases[0], at: f.cases[0].at + i, name: `case ${i}`, group: false })) } : x)) };
+        const rows = pinCard(pin("compose.test.ts"), many).rows;
+        expect(rows.slice(-2)).toEqual([{ kind: "info", text: "3 more cases" }, { kind: "full" }]);
     });
 
     it("show a file's excerpt with no row repeating the line numbers", () => {
@@ -243,21 +251,21 @@ describe("other cards", () => {
     });
 });
 
-describe("View full file", () => {
+describe("View file", () => {
     it("ends every code, test and file card: a fold row's shape, a file where ⋯ stands, its top kept for the card's mark", () => {
         const ends = review()
             .pins.filter((x) => x.kind !== "pr")
             .map((p) => {
                 const c = pinCard(p, review());
-                return [p.name, c.rows[c.rows.length - 1], fullFileRow(c) === CARD.header + (c.rows.length - 1) * CARD.row];
+                return [p.name, c.rows[c.rows.length - 1], viewFileRow(c) === CARD.header + (c.rows.length - 1) * CARD.row];
             });
         expect(ends).toEqual(ends.map(([name]) => [name, { kind: "full" }, true]));
         const html = cardHtml(card("compose()"), pin("compose()"));
-        expect(html).toMatch(/<div class="fold full"><svg class="icon" [^>]+>(<path [^>]+\/>){4}<\/svg> <span class="ra">View full file<\/span><\/div><\/div><script>/);
+        expect(html).toMatch(/<div class="fold full"><svg class="icon" [^>]+>(<path [^>]+\/>){4}<\/svg> <span class="link">View file<\/span><\/div><\/div><script>/);
         expect(cardHtml(card("compose.test.ts"), pin("compose.test.ts"))).toContain('<div class="fold full cases">');
     });
 
-    it("is left off a card that shows every line of its file at the head commit, and off a file the PR deletes", async () => {
+    it("is left off a card that shows every line of its file at the head commit, or every line a deleted file had", async () => {
         const { pr } = honoFixture();
         const files = [
             // Added whole: the patch holds every line, so the card shows the whole file.
@@ -385,18 +393,18 @@ describe("an edited line's changed words", () => {
     });
 });
 
-describe("Read all", () => {
+describe("View file without the whole file", () => {
     const compose = () => declaration("compose()");
-    const read = loaded(() => readAllOf(compose(), review(), 56).html);
+    const read = loaded(() => filePane(compose(), review(), null, 56).html);
 
-    it("shows the card's header, then the whole declaration, unified and wrapped, with no folds or tools", () => {
+    it("shows the file's header and why, then the whole declaration, unified and wrapped, with no folds or tools", () => {
         const rows = declarationRows(compose(), present(review().files.find((f) => f.path === "src/compose.ts")), review());
         expect(rows.every((r) => r.kind === "line")).toBe(true);
         expect(rows.filter((r) => r.kind === "line" && r.line.t !== "del")).toHaveLength(77 - 18 + 1);
         expect(read()).toContain("white-space: pre-wrap");
         expect(read()).toContain("color-scheme: dark");
         // ✕ is the overlay's own button, drawn over the header's right end.
-        expect(read()).toContain('<header><span class="name">compose()</span><span class="where">src/compose.ts · 18–77</span><span class="counts"><span class="a">+4</span> <span class="d">−3</span></span></header>');
+        expect(read()).toContain(`<header><span class="path"><span class="dir">src/</span><span class="base">compose.ts</span></span><span class="where">PR head ${review().pr.headSha.slice(0, 7)}</span></header><p class="note">`);
         expect(["data-do=", 'class="splitv"', "<button"].filter((cut) => read().includes(cut))).toEqual([]);
     });
 
@@ -418,20 +426,20 @@ describe("Read all", () => {
         expect(read()).toContain('class="r focus ');
         const script = read().slice(read().lastIndexOf("<script>") + 8, read().lastIndexOf("</script>"));
         expect(() => new Function(script)).not.toThrow();
-        expect(readAllOf(compose(), review(), null).html).not.toContain("focus ");
+        expect(filePane(compose(), review(), null, null).html).not.toContain("focus ");
     });
 
     it("shows a test or file card's whole diff, gaps between hunks folded", () => {
-        const tests = readAllOf(pin("hono.test.ts"), review(), null).html;
-        expect(tests).toContain('<span class="where">src/hono.test.ts</span>');
+        const tests = filePane(pin("hono.test.ts"), review(), null, null).html;
+        expect(tests).toContain('<span class="base">hono.test.ts</span>');
         expect(tests).toMatch(/<div class="gap"><span class="dots">⋯<\/span> \d+ lines<\/div>/);
         expect(tests).not.toContain("lines 1–");
     });
 
-    it("is as tall as its page: a short function short, a long one past the pane's 640, a long line counted per row it wraps to", () => {
-        const toError = readAllOf(pin("toError()"), review(), null);
+    it("is as tall as its page: a short function short, a long one past 640, a long line counted per row it wraps to", () => {
+        const toError = filePane(pin("toError()"), review(), null, null);
         expect(toError.height(720)).toBeLessThan(200);
         expect(toError.height(520)).toBeGreaterThan(toError.height(720) - 1);
-        expect(readAllOf(compose(), review(), null).height(720)).toBeGreaterThan(640);
+        expect(filePane(compose(), review(), null, null).height(720)).toBeGreaterThan(640);
     });
 });

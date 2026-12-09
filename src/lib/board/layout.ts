@@ -4,6 +4,7 @@ import { pinCard, prCard } from "./card.ts";
 import type { CardModel } from "./card/grid.ts";
 import { crossingsAmong, stringCrossings } from "./layout/bends.ts";
 import { colourStrings } from "./layout/colours.ts";
+import { fileFrames, type FileFrame } from "./layout/frames.ts";
 import { placeCards, type Spacing } from "./layout/columns.ts";
 import { pathRect, union, type Point, type Rect, type Size } from "../core/geometry.ts";
 import { LAYOUT } from "./layout/measures.ts";
@@ -21,6 +22,7 @@ export type BoardPlan = {
     pins: Map<string, Rect>;
     cards: Map<string, CardModel>;
     strings: PlannedString[];
+    frames: FileFrame[];
     undrawn: string[];
     order: string[];
     bounds: Rect;
@@ -37,15 +39,17 @@ const styleOf = (s: DrawnString, color: string, review: Pick<Review, "pins">): S
 const planWith = (review: Plannable, cards: Map<string, CardModel>, prSize: Size, spacing: Spacing): BoardPlan => {
     const { placed, order } = placeCards(review, cards, prSize, spacing);
     const { strings, undrawn } = drawStrings(review, cards, placed, order);
-    const labels = labelStrings(strings, review.links, [...placed.values()]);
+    const frames = fileFrames(review.pins, placed);
+    const labels = labelStrings(strings, review.links, [...placed.values(), ...frames.map((f) => textRect(f.caption))]);
     const colours = colourStrings(strings, order);
     return {
         pins: placed,
         cards,
         strings: strings.map((s, i) => ({ ...s, label: labels[i], style: styleOf(s, STRING_COLOURS[colours[i]], review), colour: colours[i] })),
+        frames,
         undrawn,
         order,
-        bounds: union([...placed.values(), ...labels.flatMap((t) => (t ? [textRect(t)] : [])), ...strings.map((s) => pathRect(s.path))]),
+        bounds: union([...placed.values(), ...frames.map((f) => f.rect), ...labels.flatMap((t) => (t ? [textRect(t)] : [])), ...strings.map((s) => pathRect(s.path))]),
     };
 };
 
@@ -71,6 +75,7 @@ export const shiftPlan = (plan: BoardPlan, to: Point): BoardPlan => {
         ...plan,
         pins: new Map([...plan.pins].map(([id, rect]) => [id, r(rect)])),
         strings: plan.strings.map((s) => ({ ...s, start: r(s.start), end: r(s.end), bend: s.bend.map(r), path: s.path.map(r), label: s.label && r(s.label) })),
+        frames: plan.frames.map((f) => ({ ...f, rect: r(f.rect), caption: r(f.caption) })),
         bounds: r(plan.bounds),
     };
 };

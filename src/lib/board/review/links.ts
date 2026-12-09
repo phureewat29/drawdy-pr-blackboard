@@ -4,19 +4,19 @@ import { groupToMap } from "../../core/maps.ts";
 import type { Ref } from "../../engine/pack.ts";
 import { isDeclaration, type CodePin, type Link, type LinkKind, type Pin } from "../review.ts";
 import type { Flat } from "../../engine/syntax.ts";
-import type { BoardContext } from "./cards.ts";
+import { unitOfPin, type BoardContext } from "./cards.ts";
 
 type Region = { pin: CodePin; path: string; start: number; end: number };
 
 const lineStart = (t: Flat, line: number) => (line > t.lineStarts.length ? t.text.length : t.lineStarts[Math.max(0, line - 1)]);
 const lineEnd = (t: Flat, line: number) => (line < t.lineStarts.length ? t.lineStarts[line] : t.text.length);
 
-const regionsOf = (pins: readonly CodePin[], { facts, units }: BoardContext) => {
+const regionsOf = (pins: readonly CodePin[], ctx: BoardContext) => {
+    const { facts, units } = ctx;
     const pinIds = new Set(pins.map((p) => p.id));
     const changedUnits = groupBy([...units.values()], (u) => u.path);
-    const unitOf = (p: CodePin) => units.get(p.id) ?? (p.kind === "context" ? facts.get(p.path)?.units.find((u) => `ctx:${u.id}` === p.id) : undefined);
     const unitPins = pins.flatMap((p) => {
-        const u = unitOf(p);
+        const u = unitOfPin(p, ctx);
         return u ? [{ p, u }] : [];
     });
     const filePins = pins.flatMap((p) => {

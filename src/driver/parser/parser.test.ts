@@ -70,7 +70,7 @@ describe("the parser", () => {
         expect(jsdelivr(net.requests)).toBe(2);
     }, SLOW);
 
-    it("keeps only what the board and Read all need: no diff of a file without a card", async () => {
+    it("keeps only what the board and View file need: no diff of a file without a card", async () => {
         const { pr, files } = excalidrawFixture();
         const built = await valueOf(parserOver(fakeFetch("excalidraw-12237.json").fetch, connectSource).analyse(pr, files, quiet));
         const carded = new Set(built.review.pins.map((p) => p.path));

@@ -5,7 +5,7 @@ import { createPopover, type PopoverContent } from "./popover.ts";
 
 const PAGE: PopoverContent = { html: "<p>compose()</p>", height: () => 300, pin: "p1" };
 
-describe("Read all's pane", () => {
+describe("View file's pane", () => {
     it("opens nothing, and says Drawdy refused, when it may not read the camera", async () => {
         const host = fakeHost();
         host.refuse("command:camera:get-info");

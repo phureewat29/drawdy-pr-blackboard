@@ -47,10 +47,15 @@ order in their head. PR Blackboard draws it for you.
 - **The PR card**: the title, the author, what changed, and the whole
   description, rendered the way GitHub shows it.
 - **Change cards**: each changed function with its changes, and every call
-  to another card marked `→`. **Read all** opens the full code right on the
-  board; drag it anywhere, and it pans and zooms with the board.
-- **View full file**, at the foot of a card, opens the whole file beside it
-  as it stands at the PR's latest commit, with the PR's changes marked.
+  to another card marked `→`. The file's name shows under the card's name.
+  When two cards have the same name, each adds the name of the code it sits
+  in, such as `Primary.play()` and `Loading.play()`.
+- **View file**, at the foot of a card, opens the whole file beside it as it
+  stands at the PR's latest commit, with the PR's changes inline, the way
+  GitHub shows an expanded diff. Drag it anywhere; it pans and zooms with the
+  board.
+- **Files**: a file's cards sit together where the calls allow. When all of
+  them do, a thin frame holds them under the file's path.
 - **Lines**: **calls**, **uses**, **tests** and **imports**. Lines that cross
   or run close get different colours, so you can follow one across the
   board. PR Blackboard draws a line only when it can tell exactly where a
@@ -170,7 +175,7 @@ store, which keeps it for you on Drawdy's server.
 
 - **Board**: to pin cards and lines, and to find the boards it pinned
   before.
-- **Interface**: to show its panel, its button and the Read all pane.
+- **Interface**: to show its panel, its button and the View file pane.
 - **Storage**: to keep the PRs you open and the language parsers on your
   device.
 - **Key store**: to keep your GitHub token in your Drawdy account. Drawdy

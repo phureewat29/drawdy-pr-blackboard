@@ -1,5 +1,6 @@
 import type { DiffLine } from "../diff.ts";
-import { isDeclaration, type Pin } from "../review.ts";
+import { isDeclaration, type CodePin, type Pin } from "../review.ts";
+import { dirOf, fileName } from "../../core/paths.ts";
 import { count, expandTabs, plural } from "../../core/text.ts";
 import { escape as escapeHtml } from "../../../vendor/es-toolkit.ts";
 import { PALETTES, type Theme } from "../palette.ts";
@@ -27,8 +28,13 @@ header { height: ${CARD.header}px; display: flex; align-items: center; gap: 10px
 .name { flex: none; max-width: 52%; font: 600 15px/1 ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; }
 .chip { flex: none; border-radius: 6px; padding: 3px 7px; font: 700 10.5px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: .06em; }
 .chip.new { background: var(--add-gut); color: var(--add); } .chip.unchanged { background: var(--line); color: var(--ink2); } .chip.test { background: var(--blue); color: var(--bg); }
-.where { min-width: 0; flex: 1; text-align: right; color: var(--ink3); font: 12px ui-monospace, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; }
-.counts { flex: none; font: 500 12.5px ui-monospace, Menlo, monospace; }
+header.code { flex-direction: column; align-items: stretch; justify-content: center; gap: 6px; }
+header .top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+header .file { display: flex; min-width: 0; color: var(--ink3); font: 12px/1.2 ui-monospace, Menlo, monospace; }
+header .file .dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+header .file .base { flex: none; color: var(--ink2); }
+header .file .lines { flex: none; white-space: pre; }
+.counts { flex: none; margin-left: auto; font: 500 12.5px ui-monospace, Menlo, monospace; }
 .r { height: ${CARD.row}px; line-height: ${CARD.row}px; display: grid; grid-template-columns: 44px 44px 20px 16px 1fr; white-space: pre; overflow: hidden; font: 12.5px/${CARD.row}px ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
 .r > i { font-style: normal; text-align: right; padding-right: 8px; color: var(--ink3); font-size: 11.5px; }
 .r > b { font-weight: 400; text-align: center; color: var(--ink3); }
@@ -40,7 +46,7 @@ header { height: ${CARD.header}px; display: flex; align-items: center; gap: 10px
 .gap, .fold, .info { height: ${CARD.row}px; line-height: ${CARD.row}px; padding: 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink3); font-size: 11.5px; }
 .fold, .gap { font-family: ui-monospace, Menlo, monospace; padding-left: 112px; }
 .fold.cases { padding-left: 52px; }
-.ra { color: var(--ink2); text-decoration: underline; text-underline-offset: 2px; }
+.link { color: var(--ink2); text-decoration: underline; text-underline-offset: 2px; }
 .dots { font: 15px/1 ui-sans-serif, system-ui, sans-serif; }
 .full .icon { vertical-align: -2px; margin: 0 1.5px; }
 .info { color: var(--ink2); font-size: 12.5px; }
@@ -58,17 +64,12 @@ body.context header { background: transparent; color: var(--ink2); }
 `;
 
 const DOTS = `<span class="dots">⋯</span>`;
-const READ_ALL = `<span class="ra">Read all</span>`;
 // Lucide 1.53.0's `file-code` (lucide.dev, ISC licence).
 const FILE_ICON =
     '<svg class="icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 12.5 8 15l2 2.5"/><path d="m14 12.5 2 2.5-2 2.5"/></svg>';
 
-// Every fold row opens Read all, so each underlines what to click.
-const foldText = (r: Extract<Row, { kind: "fold" }>) => {
-    if (r.cut) return `${DOTS} ${plural(r.count, "line")} cut short · ${READ_ALL}`;
-    if (r.tail) return `${DOTS} ${plural(r.count, r.more ? "more line" : "line")} · ${READ_ALL}`;
-    return `${DOTS} <span class="ra">${plural(r.count, "line")}</span>`;
-};
+// Every fold row opens View file at its lines, so each underlines what to click.
+const foldText = (r: Extract<Row, { kind: "fold" }>) => `${DOTS} <span class="link">${plural(r.count, r.more ? "more line" : "line")}</span>`;
 
 type RowLook = { plain: boolean; wrap?: boolean; focus?: boolean; cases?: boolean };
 
@@ -102,15 +103,14 @@ const rowHtml = (row: Row, look: RowLook): string => {
         case "fold":
             return `<div class="fold">${foldText(row)}</div>`;
         case "info":
-            // A test card's last row opens Read all as a fold row does, so it looks like one, under the case names.
-            return row.readAll ? `<div class="fold cases">${DOTS} ${escapeHtml(row.text).replace("Read all", READ_ALL)}</div>` : `<div class="info">${escapeHtml(row.text)}</div>`;
+            return `<div class="info">${escapeHtml(row.text)}</div>`;
         case "case":
             return caseHtml(row);
         case "line":
             return lineHtml(row, look);
         case "full":
             // It opens a pane as a fold row does, so it looks like one, its icon where a fold has `⋯`.
-            return `<div class="fold full${look.cases ? " cases" : ""}">${FILE_ICON} <span class="ra">View full file</span></div>`;
+            return `<div class="fold full${look.cases ? " cases" : ""}">${FILE_ICON} <span class="link">View file</span></div>`;
     }
 };
 
@@ -121,8 +121,8 @@ export const rowsHtml = (rows: readonly Row[], look: RowLook, focusAt: number | 
 
 /**
  * Runs inside a board card, from its own text. Drawdy hands a board iframe the pointer once a reader clicks into it
- * ("Click to interact"), which would keep their clicks from the board, where a card's rows open Read all and View full
- * file. A card hands the pointer straight back with Drawdy's escape message.
+ * ("Click to interact"), which would keep their clicks from the board, where a card's rows open View file. A card hands
+ * the pointer straight back with Drawdy's escape message.
  */
 const handBackScript = () => {
     const back = () => parent.postMessage({ type: "drawdy:iframe-escape" }, "*");
@@ -148,13 +148,20 @@ export const whereOf = (pin: Pin): string => {
     return isDeclaration(pin) ? `${pin.path} · ${pin.from}–${pin.to}` : pin.path;
 };
 
-export const headerHtml = (pin: Pin, name = pin.name): string => {
-    const chip = chipOf(pin);
-    const counts = pin.kind === "context" ? "" : `<span class="counts"><span class="a">+${count(pin.add)}</span> <span class="d">−${count(pin.del)}</span></span>`;
-    return `<header><span class="name">${escapeHtml(name)}</span>${chip ? `<span class="chip ${CHIP_CLASS[chip]}">${chip}</span>` : ""}<span class="where">${escapeHtml(whereOf(pin))}</span>${counts}</header>`;
+/** The card's file under its name: the directory gives way first, so the file's own name always shows. */
+const fileLine = (pin: CodePin): string => {
+    const dir = pin.path.includes("/") ? `<span class="dir">${escapeHtml(dirOf(pin.path))}/</span>` : "";
+    const lines = isDeclaration(pin) ? `<span class="lines"> · ${pin.from}–${pin.to}</span>` : "";
+    return `<div class="file">${dir}<span class="base">${escapeHtml(fileName(pin.path))}</span>${lines}</div>`;
 };
 
-export const cardHtml = (card: CardModel, pin: Pin): string => {
+const headerHtml = (pin: CodePin, name: string): string => {
+    const chip = chipOf(pin);
+    const counts = pin.kind === "context" ? "" : `<span class="counts"><span class="a">+${count(pin.add)}</span> <span class="d">−${count(pin.del)}</span></span>`;
+    return `<header class="code"><div class="top"><span class="name">${escapeHtml(name)}</span>${chip ? `<span class="chip ${CHIP_CLASS[chip]}">${chip}</span>` : ""}${counts}</div>${fileLine(pin)}</header>`;
+};
+
+export const cardHtml = (card: CardModel, pin: CodePin): string => {
     const plain = pin.kind === "context";
     return page(cardCss(), headerHtml(pin, headerName(pin, card.width)) + rowsHtml(card.rows, { plain }), { bodyClass: plain ? "context" : "", script: BOARD_CARD_SCRIPT });
 };

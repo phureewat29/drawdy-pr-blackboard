@@ -161,7 +161,7 @@ export const createActions = ({ doc, state, copyKey }: PanelContext, focus: Focu
         description: () => send({ type: "description" }),
         previous: () => send({ type: "previous" }),
         next: () => send({ type: "next" }),
-        "read-all": () => send({ type: "read-all" }),
+        "view-file": () => send({ type: "view-file" }),
         follow: (link) => send({ type: "follow", link }),
     };
 

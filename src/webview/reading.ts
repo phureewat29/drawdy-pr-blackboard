@@ -84,7 +84,7 @@ const codeCard = (card: CodeCard) =>
             "div",
             { class: "cardhead" },
             h("p", { id: "name", class: "cardname" }, h("span", {}, breakable(card.name)), card.status && h("span", { class: `chip ${card.status}`, "data-key": "chip" }, card.status)),
-            card.canReadAll && button({ id: "read-all", class: "btn", ...act("read-all") }, "Read all")
+            button({ id: "view-file", class: "btn", ...act("view-file") }, "View file")
         ),
         // No-break spaces keep `· 411–471` on the line with the path's end.
         h("p", { id: "path", class: "path" }, breakable(card.where.replace(/ · /g, " · "))),

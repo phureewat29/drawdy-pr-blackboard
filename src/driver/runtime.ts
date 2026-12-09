@@ -152,7 +152,7 @@ export const createRuntime = (args: Parameters<DriverModule["activate"]>[0]): Ru
             if (event.body.webviewDomId === channel.id) channel.receive(event.body.message);
         },
         "subscription:scene:click": (event) => void screens.safely(() => boardClick(event.body.drawdyElementIds, event.body.cursor.canvasSpace)),
-        // Read all pans and zooms with the board; these subscriptions live only while it is open.
+        // View file's pane pans and zooms with the board; these subscriptions live only while it is open.
         "subscription:camera:moved-rapid": (event) => popover.follow(event.body),
         "subscription:dom:screen-resized": (event) => popover.resize(event.body),
         "subscription:dom:drag": (event) => popover.drag(event.body),

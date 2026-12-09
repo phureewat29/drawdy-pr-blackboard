@@ -11,7 +11,7 @@ import { stepsOf } from "./steps.ts";
 import { crossingsAmong, hooks, stringCrossings, throughBends } from "./layout/bends.ts";
 import { LAYOUT } from "./layout/measures.ts";
 import { textRect } from "./layout/labels.ts";
-import type { Review } from "./review.ts";
+import type { Pin, Review } from "./review.ts";
 import { STRING_COLOURS, STRING_TEXT } from "./palette.ts";
 import { countBy, uniq } from "../../vendor/es-toolkit.ts";
 
@@ -126,10 +126,30 @@ describe.each(boards())("planBoard on %s", (_, make) => {
         expect(rising).toEqual(rising.map(([link]) => [link, true]));
     });
 
-    it("ties every card in the row under a band to the board with at least one string", () => {
+    it("ties every card in the row under a band to the board with at least one string, or to a thread of its file alone", () => {
         const { review, plan } = board();
         const under = review.pins.filter((x) => x.lane === "under");
-        expect(under.map((p) => [p.name, plan.strings.some((s) => s.from.pin === p.id)])).toEqual(under.map((p) => [p.name, true]));
+        const ownThread = (p: Pin) => review.pins.filter((x) => x.lane === "flow" && x.band === p.band && x.kind !== "pr").every((x) => x.path === p.path);
+        expect(under.map((p) => [p.name, plan.strings.some((s) => s.from.pin === p.id) || ownThread(p)])).toEqual(under.map((p) => [p.name, true]));
+    });
+
+    it("frames a file round all its cards and no other, frames apart, each with its path above the cards clear of every label", () => {
+        const { review, plan } = board();
+        const pathOf = (id: string) => present(review.pins.find((p) => p.id === id)).path;
+        const problems = plan.frames.flatMap((f) => {
+            const inside = [...plan.pins].filter(([, r]) => overlaps(f.rect, r)).map(([id]) => id);
+            const own = review.pins.filter((p) => p.path === f.path).map((p) => p.id);
+            const labels = plan.strings.filter((s) => s.label && overlaps(inflate(textRect(present(s.label)), NEAR), textRect(f.caption)));
+            return [
+                ...(own.length < 2 ? [`${f.path}: one card`] : []),
+                ...inside.filter((id) => pathOf(id) !== f.path).map((id) => `${f.path} holds ${id}`),
+                ...own.filter((id) => !inside.includes(id)).map((id) => `${f.path} leaves out ${id}`),
+                ...plan.frames.filter((g) => g !== f && overlaps(g.rect, f.rect)).map((g) => `${f.path} meets ${g.path}`),
+                ...labels.map((s) => `${f.path}'s path under ${s.link}'s label`),
+                ...(f.caption.text.endsWith(present(f.path.split("/").at(-1))) ? [] : [`${f.path}'s path cut to ${f.caption.text}`]),
+            ];
+        });
+        expect(problems).toEqual([]);
     });
 
     it("colours strings from one card alike, and strings from two cards apart where they cross, meet or run close, while the palette lasts", () => {
@@ -204,7 +224,7 @@ describe("planBoard on hono#5513", () => {
         const cards = Object.entries(spec);
         expect(cards.map(([name]) => [name, rects[name]])).toEqual(cards.map(([name, want]) => [name, rects[name].every((v, i) => Math.abs(v - want[i]) <= 8) ? rects[name] : want]));
         expect(at("The PR").height).toBe(779);
-        expect([plan.bounds.width, plan.bounds.height]).toEqual([4369, 1606]);
+        expect([plan.bounds.width, plan.bounds.height]).toEqual([4369, 1586]);
     });
 
     it("stands the PR card alone in the first column, the code 160 right of it, the unchanged caller at the band's top, stacks cards 48 apart and columns 160 apart", () => {

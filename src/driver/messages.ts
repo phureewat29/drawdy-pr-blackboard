@@ -112,7 +112,7 @@ export const panelMessages = (deps: MessageDeps): ((message: WebviewToDriver) =>
         previous: () => void screens.safely(navigator.previous),
         overview: () => void screens.safely(navigator.overview),
         description: () => void screens.safely(navigator.description),
-        "read-all": () => void screens.safely(() => navigator.readAll()),
+        "view-file": () => void screens.safely(() => navigator.viewFile()),
         close: () => void screens.safely(navigator.closePopover),
     } satisfies Handlers;
 

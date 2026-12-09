@@ -162,8 +162,8 @@ works around it, and the host change that would lift it.
 | `query-combined-rect` grows the first rect by only the top-left corner of each other component | Unions `element-rects` itself for the overview | A union of whole rects |
 | WebKit answers `prefers-color-scheme` in an iframe from the system's appearance, not the frame's `color-scheme` | Shows Safari readers macOS's theme on cards when Drawdy's differs | A `{ type: "drawdy:theme", theme }` message to component iframes on load and on a change, or a `data-drawdy-theme` attribute on the srcDoc root |
 | Driver iframes are sandboxed with no popups or forms, and no command opens a URL | Opens no link from a card or the panel, uses no `<form>`, and offers links to copy | A command to open a URL |
-| No signal says whether a driver's panel is open | Keeps the camera and Read all clear of the panel's strip even while it is closed | A panel visibility event |
-| A floating element sits in screen space above Drawdy's chrome, and an update sends it whole | Places Read all again, page and all, on every camera move, inside a clip box | A styles-only update, or floating elements in board space or under the chrome |
+| No signal says whether a driver's panel is open | Keeps the camera and the View file pane clear of the panel's strip even while it is closed | A panel visibility event |
+| A floating element sits in screen space above Drawdy's chrome, and an update sends it whole | Places the View file pane again, page and all, on every camera move, inside a clip box | A styles-only update, or floating elements in board space or under the chrome |
 | Drawdy grants declared permissions at install, and asks for scene access only while it is unanswered | Subscribes to the board at start, so the board works without the panel | |
 
 ## Limits

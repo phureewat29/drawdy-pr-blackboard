@@ -11,7 +11,7 @@ describe("the panel's channel", () => {
         channel.subscribe((message) => void got.push(message));
         const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
         const asks = [
-            ...["ready", "next", "previous", "overview", "description", "read-all", "close", "rebuild", "clear", "token", "back", "reload", "remove-token"].map((type) => ({ type })),
+            ...["ready", "next", "previous", "overview", "description", "view-file", "close", "rebuild", "clear", "token", "back", "reload", "remove-token"].map((type) => ({ type })),
             { type: "open", url: "x" },
             { type: "repo", owner: "acme", name: "billing" },
             ...["repos", "open", "closed"].map((list) => ({ type: "more", list })),

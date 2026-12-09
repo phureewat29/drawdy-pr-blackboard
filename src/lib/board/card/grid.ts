@@ -34,19 +34,19 @@ export const CARD = {
     maxCases: 12,
 } as const;
 
-// In px; `close` is the room on the right of the pane's header kept for its `✕`.
-export const READ_ALL = { width: 720, close: 56 } as const;
+// View file's pane, in px; `close` is the room on the right of its header kept for its `✕`.
+export const PANE = { width: 720, close: 56 } as const;
 
 export type Row =
     | { kind: "line"; line: DiffLine; html: string; call?: boolean }
-    /** `⋯ 23 lines`; the last reads `· Read all`. With `cut`, nothing is folded: `count` lines from `from` are cut short at the card's edge. */
-    | { kind: "fold"; count: number; from: number; to: number; tail: boolean; more: boolean; cut?: true }
+    /** `⋯ 23 lines`, which opens View file at `from`; `more` on a card's last fold says the lines run on past it. */
+    | { kind: "fold"; count: number; from: number; to: number; tail: boolean; more: boolean }
     /** Unchanged lines between two hunks: the diff doesn't hold them, so nothing opens there. */
     | { kind: "gap"; count: number }
     /** `depth`: how many of the shown groups above the case hold it. */
     | { kind: "case"; test: TestCase; depth: number }
-    | { kind: "info"; text: string; readAll?: boolean }
-    /** `View full file`, left off when the card shows every line of its file already. */
+    | { kind: "info"; text: string }
+    /** `View file`, left off when the card shows every line of its file in full already. */
     | { kind: "full" };
 
 export type CardModel = {
@@ -58,26 +58,19 @@ export type CardModel = {
     anchors: Record<string, number>;
 };
 
-export const opensReadAll = (r: Row | undefined): boolean => (r?.kind === "fold" && r.tail) || (r?.kind === "info" && r.readAll === true);
-
 // In px from the card's top; row -1 is the header.
 export const rowMiddle = (row: number): number => (row < 0 ? CARD.header / 2 : CARD.header + row * CARD.row + CARD.row / 2);
 
-// `line` is the head line Read all opens at, 0 for the first change.
+// `line` is the head line View file opens at, 0 for the card's first line.
 type Fold = [y: number, line: number];
 
-export const foldsOf = (card: CardModel): Fold[] =>
-    card.rows.flatMap((r, i): Fold[] => {
-        const y = CARD.header + i * CARD.row;
-        if (r.kind === "fold") return [[y, r.from]];
-        return r.kind === "info" && r.readAll ? [[y, 0]] : [];
-    });
+export const foldsOf = (card: CardModel): Fold[] => card.rows.flatMap((r, i): Fold[] => (r.kind === "fold" ? [[CARD.header + i * CARD.row, r.from]] : []));
 
 export const onRow = (top: number, y: number): boolean => y >= top && y < top + CARD.row;
 
 export const foldAt = (folds: readonly Fold[], y: number): Fold | null => folds.find(([top]) => onRow(top, y)) ?? null;
 
-export const fullFileRow = (card: CardModel): number | null => {
+export const viewFileRow = (card: CardModel): number | null => {
     const i = card.rows.findIndex((r) => r.kind === "full");
     return i < 0 ? null : CARD.header + i * CARD.row;
 };

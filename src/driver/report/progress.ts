@@ -29,7 +29,7 @@ export type Progress = {
     pr: (info: PrInfo) => void;
 };
 
-/** Progress nobody shows: a teammate's Read all that builds the review. */
+/** Progress nobody shows: a teammate's View file that builds the review. */
 export const quiet: Progress = { step: noop, chosen: noop, read: noop, followed: noop, parser: noop, pr: noop };
 
 /** What reading left out: `left` is how many changed files the read limits left unread. */

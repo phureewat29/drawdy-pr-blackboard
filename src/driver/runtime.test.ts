@@ -289,7 +289,7 @@ describe("the reading view on hono#5513", () => {
             await message({ type: "next" });
             await until(() => shows(view, "reading", (v) => v.current === step));
         }
-        await message({ type: "read-all" });
+        await message({ type: "view-file" });
         await until(() => view().error !== null);
         const refused: Refused = { kind: "refused", command: "command:dom:upsert-floating-element", type: "runtime", message: "no room" };
         expect(view()).toMatchObject({ phase: "reading", card: { name: "#dispatch()" }, error: lineOf(told(refused), "action") });
@@ -309,7 +309,7 @@ describe("the runtime and GitHub", () => {
         expect(view()).toMatchObject({ phase: "start", error: { text: expect.stringMatching(/^Only GitHub/), on: "field" } });
     });
 
-    it("closes Read all on Esc; goes back to the start view on Back, Read all closed and the board kept; a click on one of its cards reads it again", async () => {
+    it("closes View file on Esc; goes back to the start view on Back, the pane closed and the board kept; a click on one of its cards reads it again", async () => {
         const { host, message, view, click, openHono } = await boot();
         await openHono();
         for (const step of [1, 2]) {
@@ -317,15 +317,15 @@ describe("the runtime and GitHub", () => {
             await until(() => shows(view, "reading", (v) => v.current === step));
         }
         const upserts = () => host.calls.filter((c) => c.type === "command:dom:upsert-floating-element").length;
-        await message({ type: "read-all" });
-        // From the overview, Read all first brings the camera to where it reads.
+        await message({ type: "view-file" });
+        // From the overview, View file first brings the camera to where it reads.
         await until(() => upserts() > 0);
         const esc = host.calls.length;
         await message({ type: "close" });
         await wait(20);
         expect(host.calls.slice(esc).map((c) => c.type)).toContain("command:dom:remove-floating-element");
         const shown = upserts();
-        await message({ type: "read-all" });
+        await message({ type: "view-file" });
         await until(() => upserts() > shown);
         expect(viewIn(view, "reading").parent).toEqual({ to: "start" });
         const from = host.calls.length;
@@ -353,7 +353,7 @@ describe("the runtime and GitHub", () => {
         expect([adds(), view().phase, view().error]).toEqual([1, "reading", null]);
     });
 
-    it("works from the board after a reload with the panel never opened: a fold row opens Read all, a label follows its string", async () => {
+    it("works from the board after a reload with the panel never opened: a fold row opens View file, a label follows its string", async () => {
         const first = await boot();
         await first.openHono();
         const { host, click } = await reload(first);
@@ -370,13 +370,15 @@ describe("the runtime and GitHub", () => {
         expect(types).toContain("command:dom:upsert-floating-element");
         expect(types).toContain("subscription:camera:moved-rapid");
         const label = present(host.marks().find((e) => e.mark.part === "label"), "a label").id;
+        // Far from the cards, so following the string has somewhere to fly.
+        Object.assign(host.camera, { x: 50_000, y: 50_000 });
         const before = host.calls.length;
         await click([label], { x: 0, y: 0 });
         await wait(20);
         expect(host.calls.slice(before).map((c) => c.type)).toContain("command:camera:fly-to-rect");
     });
 
-    it("opens a card's whole file from its View full file row, read from raw.githubusercontent.com once a session", async () => {
+    it("opens a card's whole file from its View file row, read from raw.githubusercontent.com once a session", async () => {
         const asked: string[] = [];
         serveFetch(async (url: string) => {
             asked.push(url);
@@ -385,7 +387,7 @@ describe("the runtime and GitHub", () => {
         const { host, click, openHono } = await boot();
         await openHono();
         const compose = present(cardsOf(host).get("src/compose.ts:18"));
-        const at = { x: compose.rect.x + 200, y: compose.rect.y + present(compose.mark.full, "compose()'s View full file row") + 10 };
+        const at = { x: compose.rect.x + 200, y: compose.rect.y + present(compose.mark.full, "compose()'s View file row") + 10 };
         const reads = () => asked.filter((url) => url.startsWith("https://raw.githubusercontent.com/honojs/hono/") && url.endsWith("/src/compose.ts")).length;
         const read = reads();
         const from = host.calls.length;

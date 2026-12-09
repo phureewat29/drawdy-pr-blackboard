@@ -1,33 +1,33 @@
 /**
- * Read all: a pane on the board beside its card. A floating element sits in screen space, so each camera move places
+ * View file's pane on the board beside its card. A floating element sits in screen space, so each camera move places
  * it again; it watches camera moves and window resizes while open.
  */
 
 import type { DomElementSchema } from "@drawdy/driver-protocol";
-import type { ReadAllPage } from "../../lib/board/card.ts";
+import type { PanePage } from "../../lib/board/card.ts";
 import { PALETTES, type Theme } from "../../lib/board/palette.ts";
 import { serial } from "../../lib/core/promises.ts";
 import { delay } from "../../vendor/es-toolkit.ts";
 import type { Point, Rect, Size } from "../../lib/core/geometry.ts";
-import { VIEW, dragLimit, readAllCamera, readAllFrame, readAllRect } from "../../lib/board/camera.ts";
+import { VIEW, dragLimit, paneFrame, paneHeight, paneOpening } from "../../lib/board/camera.ts";
 import { icon } from "../../lib/render/icons.ts";
 import type { Result } from "../../lib/core/result.ts";
 import { fly, SCREEN_GUESS, screenOf, viewportOf } from "../host/camera.ts";
 import type { Ddp } from "../host/ddp.ts";
 import { DONE, type Refused } from "../report/failure.ts";
 
-const POPOVER_ID = "pr-blackboard:read-all";
+const POPOVER_ID = "pr-blackboard:pane";
 /** The pane inside the clip has an id of its own, so Drawdy keeps the same element, iframe and all, from one schema to the next. */
-const PANE_ID = "pr-blackboard:read-all:pane";
+const PANE_ID = "pr-blackboard:pane:page";
 const BUTTON_SIZE = 32;
 const ICON_SIZE = 16;
 /** From the pane's top and right edges to `✕`: level with the middle of the page's 56 px header. */
 const BUTTON_INSET = 12;
 
-export const CLOSE_BUTTON = "pr-blackboard:read-all:close";
-export const DRAG_HANDLE = "pr-blackboard:read-all:handle";
+export const CLOSE_BUTTON = "pr-blackboard:pane:close";
+export const DRAG_HANDLE = "pr-blackboard:pane:handle";
 
-export type PopoverContent = ReadAllPage & { pin: string };
+export type PopoverContent = PanePage & { pin: string };
 
 /** Where the camera is: a `camera:moved-rapid` body, or `camera:get-info`. */
 type CameraAt = { x: number; y: number; zoom: number };
@@ -71,7 +71,7 @@ const dragHandle = (colours: Colours, width: number, grabbing: boolean): DomElem
     domId: DRAG_HANDLE,
     styles: {
         width: [width, "px"],
-        height: [VIEW.readAll.header, "px"],
+        height: [VIEW.pane.header, "px"],
         transform: "translate(0px, 0px)",
         cursor: grabbing ? "grabbing" : "grab",
         pointerEvents: "auto",
@@ -111,7 +111,7 @@ export const popoverSchema = (content: PopoverContent, theme: Theme, size: Size,
                     {
                         type: "row",
                         styles: { width: [100, "%"], height: [0, "px"], overflow: "visible", mainAxisAlignment: "between", crossAxisAlignment: "start" },
-                        children: [dragHandle(colours, size.width - 2 - VIEW.readAll.close, grabbing), closeButton(colours)],
+                        children: [dragHandle(colours, size.width - 2 - VIEW.pane.close, grabbing), closeButton(colours)],
                     },
                     {
                         type: "iframe",
@@ -124,7 +124,7 @@ export const popoverSchema = (content: PopoverContent, theme: Theme, size: Size,
     };
 };
 
-/** Read all while open; `pane` is in canvas units. */
+/** The pane while open; `pane` is in canvas units. */
 type Open = { content: PopoverContent; pane: Rect; dragging: { from: Point; at: Point } | null; watching: Promise<string[]> };
 
 /** Where the board is on screen: the window, the camera, and where the canvas container starts (screen = offset + camera + canvas × zoom). */
@@ -142,7 +142,7 @@ const dragged = (open: Open, event: Drag, view: View): Open | null => {
     if (!dragging) return null;
     const { camera, offset } = view;
     const wanted = toScreen(view, { x: dragging.at.x + pointer.x - dragging.from.x, y: dragging.at.y + pointer.y - dragging.from.y });
-    const kept = dragLimit(wanted, { width: (pane.width - VIEW.readAll.close) * camera.zoom, height: VIEW.readAll.header * camera.zoom }, view.screen);
+    const kept = dragLimit(wanted, { width: (pane.width - VIEW.pane.close) * camera.zoom, height: VIEW.pane.header * camera.zoom }, view.screen);
     return {
         ...open,
         pane: { ...pane, x: (kept.x - offset.x - camera.x) / camera.zoom, y: (kept.y - offset.y - camera.y) / camera.zoom },
@@ -169,7 +169,7 @@ export const createPopover = (deps: { ddp: Ddp; theme: () => Theme }): Popover =
     };
 
     const placement = ({ content, pane, dragging }: Omit<Open, "watching">) => {
-        const frame = readAllFrame(toScreen(state, pane), state.camera.zoom, pane, state.screen);
+        const frame = paneFrame(toScreen(state, pane), state.camera.zoom, pane, state.screen);
         return { domId: POPOVER_ID, position: { x: frame.clip.x, y: frame.clip.y }, schema: popoverSchema(content, theme(), pane, frame, dragging !== null) };
     };
 
@@ -184,25 +184,25 @@ export const createPopover = (deps: { ddp: Ddp; theme: () => Theme }): Popover =
     // Opening, replacing and closing run one at a time, so a page that took longer to open never lands over a newer one.
     const queue = serial();
 
-    /** When the zoom is outside 0.8 to 1, or the card's right 240 and the pane don't fit the usable view, the camera first flies to them. */
-    const bringIntoView = async (card: Rect, wanted: Rect) => {
+    /** Where a new pane opens beside `card`: the camera first flies to show it from its top (`paneOpening`). */
+    const opening = async (card: Rect, pageHeight: number): Promise<Rect> => {
         const [size, viewport] = await Promise.all([screenOf(ddp), viewportOf(ddp)]);
-        const flight = readAllCamera(card, wanted, size, viewport);
-        if (!flight) return;
-        await fly(ddp, flight);
-        await delay(VIEW.flightMs + 20);
+        const { pane, camera } = paneOpening(card, pageHeight, size, viewport);
+        if (camera) {
+            await fly(ddp, camera);
+            await delay(VIEW.flightMs + 20);
+        }
+        return pane;
     };
 
     const watch = (): Promise<string[]> =>
         Promise.all([ddp.tryCall({ type: "subscription:camera:moved-rapid" }), ddp.tryCall({ type: "subscription:dom:screen-resized" })]).then((subs) => subs.flatMap((s) => (s ? [s.subscriptionId] : [])));
 
-    /** A new page for the card already shown keeps the pane where it is, dragged or not. */
+    /** A new page for the card already shown keeps the pane where it is, dragged or not, and only its height changes. */
     const show = async (card: Rect, content: PopoverContent): Promise<Result<void, Refused>> => {
-        const wanted = readAllRect(card, content.height(VIEW.readAll.width));
+        const pageHeight = content.height(VIEW.pane.width);
         const { open } = state;
-        const kept = open?.content.pin === content.pin ? open.pane : null;
-        const pane = kept ? { ...kept, height: wanted.height } : wanted;
-        if (!kept) await bringIntoView(card, wanted);
+        const pane = open?.content.pin === content.pin ? { ...open.pane, height: paneHeight(pageHeight, state.screen, state.camera.zoom) } : await opening(card, pageHeight);
         const learned = await learn(pane);
         if (!learned.ok) return learned;
         // Overlay, not Drawdy's popover kind: that one stays where it first opened, and avoids collisions.

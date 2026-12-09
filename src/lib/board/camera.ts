@@ -1,9 +1,9 @@
 import { clamp, sortBy } from "../../vendor/es-toolkit.ts";
-import { CARD, READ_ALL } from "./card/grid.ts";
+import { CARD, PANE } from "./card/grid.ts";
 import { bottom, centreOf, distance, right, union, type Point, type Rect, type Size } from "../core/geometry.ts";
 
 /**
- * Screen px, but `room` and `readAll` are canvas units. Measured on drawdy.io: `panel` is Drawdy's 58 px button rail,
+ * Screen px, but `room` and `pane` are canvas units. Measured on drawdy.io: `panel` is Drawdy's 58 px button rail,
  * the 320 px panel and a margin; `minimap` sits in the bottom-left corner, with a 24 px margin. `minZoom` keeps a
  * card's 12.5 px code at 10 px or more on screen.
  */
@@ -17,7 +17,7 @@ export const VIEW = {
     maxZoom: 1,
     flightMs: 450,
     overviewFlightMs: 550,
-    readAll: { gap: 24, width: READ_ALL.width, maxHeight: 640, keep: 240, header: CARD.header, close: READ_ALL.close, grip: 120 },
+    pane: { gap: 24, width: PANE.width, keep: 240, header: CARD.header, close: PANE.close, grip: 120 },
 } as const;
 
 export type Camera = { rect: Rect; zoom: number };
@@ -142,42 +142,35 @@ export const overviewBounds = (code: readonly Rect[], pr: Rect | null): Rect | n
     return pr ? union([bounds, { ...pr, height: clamp(bottom(bounds) - pr.y, 0, pr.height) }]) : bounds;
 };
 
-export const readAllRect = (card: Rect, pageHeight: number): Rect => ({
-    x: right(card) + VIEW.readAll.gap,
-    y: card.y,
-    width: VIEW.readAll.width,
-    height: Math.min(VIEW.readAll.maxHeight, Math.ceil(pageHeight)),
-});
-
-const readableAt = (wanted: Rect, screen: Size, viewport: Rect): boolean => {
-    const zoom = screen.width / viewport.width;
-    return inView(wanted, screen, viewport) && zoom >= VIEW.minZoom - EPSILON && zoom <= VIEW.maxZoom + EPSILON;
-};
+/** A pane's height at `zoom`: its page's, up to the usable view's less a margin above and below. */
+export const paneHeight = (pageHeight: number, screen: Size, zoom: number): number => Math.min(Math.ceil(pageHeight), (usable(screen).height - 2 * VIEW.margin) / zoom);
 
 /**
- * Null when the pane and the card's right `keep` already show whole at `minZoom` to `maxZoom`. When not even `minZoom`
- * fits them, their top-left shows.
+ * View file's pane beside `card`, and the camera that shows it from its top, under the toolbar, as tall as the screen
+ * allows. The reader's zoom stays within `minZoom` to `maxZoom`, lower where the pane and the card's right `keep` need
+ * it, and so does the camera's left edge where they fit. Null for the camera when it shows the pane so already.
  */
-export const readAllCamera = (card: Rect, pane: Rect, screen: Size, viewport: Rect | null): Camera | null => {
-    const keep = Math.min(VIEW.readAll.keep, card.width);
-    const wanted = union([{ x: right(card) - keep, y: card.y, width: keep, height: Math.min(card.height, pane.height) }, pane]);
-    if (viewport && readableAt(wanted, screen, viewport)) return null;
+export const paneOpening = (card: Rect, pageHeight: number, screen: Size, viewport: Rect | null): { pane: Rect; camera: Camera | null } => {
     const view = usable(screen);
-    const zoom = clamp(fitZoom(wanted, view), VIEW.minZoom, VIEW.maxZoom);
-    const frame = centred(wanted, view, zoom);
+    const from = right(card) - Math.min(VIEW.pane.keep, card.width);
+    const pane = { x: right(card) + VIEW.pane.gap, y: card.y, width: VIEW.pane.width, height: 0 };
+    const now = viewport ? screen.width / viewport.width : VIEW.maxZoom;
+    const zoom = clamp(Math.min(now, (view.width - 2 * VIEW.margin) / (right(pane) - from)), VIEW.minZoom, VIEW.maxZoom);
     const margin = VIEW.margin / zoom;
-    return cameraOf(screen, {
-        x: wanted.width * zoom > view.width - 2 * VIEW.margin ? wanted.x - margin : frame.x,
-        y: wanted.height * zoom > view.height - 2 * VIEW.margin ? wanted.y - margin : frame.y,
-        zoom,
-    });
+    const width = view.width / zoom;
+    const fits = right(pane) - from + 2 * margin <= width + EPSILON;
+    // Where the card's edge doesn't fit, the pane's right edge shows, and where the pane doesn't either, its left.
+    const x = fits ? within(viewport?.x ?? from - margin, range(from, right(pane) - from, width, margin)) : Math.min(pane.x - margin, right(pane) + margin - width);
+    const camera = cameraOf(screen, { x, y: pane.y - margin, zoom });
+    const there = viewport !== null && Math.abs(now - zoom) < EPSILON && Math.abs(viewport.x - camera.rect.x) < 0.5 && Math.abs(viewport.y - camera.rect.y) < 0.5;
+    return { pane: { ...pane, height: paneHeight(pageHeight, screen, zoom) }, camera: there ? null : camera };
 };
 
 /**
- * Clipped to the usable view, so Read all never covers the toolbar or the panel. CSS scales a box about its middle, so
+ * Clipped to the usable view, so the pane never covers the toolbar or the panel. CSS scales a box about its middle, so
  * the translation makes up for that.
  */
-export const readAllFrame = (at: Point, zoom: number, size: Size, screen: Size): { clip: Rect; transform: string } => {
+export const paneFrame = (at: Point, zoom: number, size: Size, screen: Size): { clip: Rect; transform: string } => {
     const clip = usable(screen);
     const tx = Math.round((at.x - clip.x - (size.width / 2) * (1 - zoom)) * 100) / 100;
     const ty = Math.round((at.y - clip.y - (size.height / 2) * (1 - zoom)) * 100) / 100;
@@ -187,7 +180,7 @@ export const readAllFrame = (at: Point, zoom: number, size: Size, screen: Size):
 // Keeps `grip` px of the dragged header clear of the panel and the screen's left edge, so it can be grabbed again.
 export const dragLimit = (at: Point, header: Size, screen: Size): Point => {
     const view = usable(screen);
-    const grip = VIEW.readAll.grip;
+    const grip = VIEW.pane.grip;
     return {
         x: clamp(at.x, grip - header.width, right(view) - grip),
         y: clamp(at.y, view.y, screen.height - header.height),

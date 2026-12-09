@@ -1,15 +1,14 @@
 import { clamp } from "../../vendor/es-toolkit.ts";
-import { CARD, NAME, gutterOf, isTypedMethod, opensReadAll, type CardModel, type Row } from "./card/grid.ts";
+import { CARD, NAME, gutterOf, isTypedMethod, type CardModel, type Row } from "./card/grid.ts";
 import { outgoing, rowsOf, type CardInput } from "./card/rows.ts";
-import type { CodePin } from "./review.ts";
+import type { CodePin, ReviewFile } from "./review.ts";
 import { expandTabs } from "../core/text.ts";
 
-export { foldAt, foldsOf, fullFileRow, nameRect, onRow, type CardModel } from "./card/grid.ts";
+export { foldAt, foldsOf, nameRect, onRow, viewFileRow, type CardModel } from "./card/grid.ts";
 export { cardHtml, chipOf, whereOf } from "./card/html.ts";
 export { linkGroups } from "./card/links.ts";
 export { prCard, prCardHtml, unpinnedText } from "./card/pr.ts";
-export { firstLineOf, fullFileMessage, fullFileOf } from "./card/full-file.ts";
-export { readAllMessage, readAllOf, type ReadAllPage } from "./card/read-all.ts";
+export { fileMessage, filePane, firstLineOf, paneMessage, readsWholeFile, type PanePage } from "./card/pane.ts";
 
 const rowChars = (r: Row): number => {
     switch (r.kind) {
@@ -35,28 +34,23 @@ const headerWidth = (pin: CodePin): number => {
     return Math.max(header, named);
 };
 
-const withCutRow = (rows: Row[], room: number): Row[] => {
-    const cut = rows.flatMap((r) => (r.kind === "line" && rowChars(r) * CARD.charWidth > room ? [r.line.at] : []));
-    if (cut.length === 0 || opensReadAll(rows[rows.length - 1])) return rows;
-    return [...rows, { kind: "fold", count: cut.length, from: cut[0], to: cut[0], tail: true, more: false, cut: true }];
-};
-
-const showsWholeFile = (rows: readonly Row[], lines: number | undefined): boolean => {
-    if (lines === undefined || !rows.every((r) => r.kind === "line")) return false;
+/** Every line of the file, none cut short at the card's edge, `room` px wide: a deleted file's diff holds all of its lines. */
+const showsWholeFile = (rows: readonly Row[], file: Pick<ReviewFile, "status" | "lines"> | undefined, room: number): boolean => {
+    if (!rows.every((r) => r.kind === "line" && rowChars(r) * CARD.charWidth <= room)) return false;
+    if (file?.status === "removed") return true;
+    const lines = file?.lines;
+    if (lines === undefined) return false;
     const shown = new Set(rows.flatMap((r) => (r.kind === "line" && r.line.n !== undefined ? [r.line.n] : [])));
     return shown.size === lines && [...shown].every((n) => n >= 1 && n <= lines);
 };
 
-const withFullFileRow = (pin: CodePin, rows: Row[], review: CardInput): Row[] => {
-    const file = review.files.find((f) => f.path === pin.path);
-    if (file?.status === "removed" || showsWholeFile(rows, file?.lines)) return rows;
-    return [...rows, { kind: "full" }];
-};
+const withViewFileRow = (pin: CodePin, rows: Row[], review: CardInput, room: number): Row[] =>
+    showsWholeFile(rows, review.files.find((f) => f.path === pin.path), room) ? rows : [...rows, { kind: "full" }];
 
 export const pinCard = (pin: CodePin, review: CardInput): CardModel => {
     const built = rowsOf(pin, review);
     const width = Math.round(clamp(Math.max(headerWidth(pin), ...built.map(rowWidth)), CARD.minWidth, CARD.maxWidth));
-    const rows = withFullFileRow(pin, withCutRow(built, width - gutterOf(pin) - CARD.codePad), review);
+    const rows = withViewFileRow(pin, built, review, width - gutterOf(pin) - CARD.codePad);
     const anchors = Object.fromEntries(
         outgoing(review, pin.id).flatMap((l) => {
             const i = rows.findIndex((r) => r.kind === "line" && r.line.t !== "del" && r.line.n === l.at);

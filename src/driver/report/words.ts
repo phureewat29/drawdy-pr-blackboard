@@ -1,6 +1,6 @@
 /**
  * Failures in the reader's words. A failure's annotation (title, detail, fix) is its one statement: a failed open
- * shows it under its step, and the panel's error line and Read all's page are made from it. GitHub out of reach is
+ * shows it under its step, and the panel's error line and View file's pane are made from it. GitHub out of reach is
  * marked `offline`. Where to turn on a permission Drawdy refused is the panel's to say (`fix: "permission"`).
  */
 
@@ -24,7 +24,7 @@ const DOING: Partial<Record<DriverCommand["type"], string>> = {
     "command:scene:query-rect": "read this board",
     "command:scene:add-drawdy-elements": "add cards to the board",
     "command:scene:remove-drawdy-elements": "clear the board",
-    "command:dom:upsert-floating-element": "open Read all",
+    "command:dom:upsert-floating-element": "show a file",
     "command:camera:get-info": "follow the camera",
     "command:camera:canvas-to-screen": "follow the camera",
     "command:webview:create": "open its panel",

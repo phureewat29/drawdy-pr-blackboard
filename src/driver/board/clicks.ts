@@ -29,7 +29,7 @@ type OnCard = Clicked & { mark: CardMark };
 
 const onCard = (c: Clicked): c is OnCard => isCardMark(c.mark);
 
-type ClickDeps = { ddp: Ddp; popover: Pick<Popover, "close">; panes: Pick<Panes, "readAll" | "fullFile">; place: ClickPlace };
+type ClickDeps = { ddp: Ddp; popover: Pick<Popover, "close">; panes: Pick<Panes, "file">; place: ClickPlace };
 
 /**
  * How far down a clicked card's page a point is, in the card's own units: a resized card scales, it does not reflow. A
@@ -50,7 +50,7 @@ export const createClicks = ({ ddp, popover, panes, place }: ClickDeps): ((ids: 
         if (!fold && !whole) return DONE;
         // These rows read like links: the card the click selected goes, and so does its toolbar over the board.
         await place.deselect();
-        return fold ? panes.readAll(pin, fold[1] || null, card.rect) : panes.fullFile(pin, card.rect);
+        return panes.file(pin, fold?.[1] || null, card.rect);
     };
 
     /** A click lands in a string's box; it counts only near the curve itself. */
@@ -65,7 +65,7 @@ export const createClicks = ({ ddp, popover, panes, place }: ClickDeps): ((ids: 
         const label = clicked.find((c) => c.mark.part === "label");
         const string = clicked.find((c) => c.mark.part === "link");
         const hit = label ?? string;
-        if (!hit || isCardMark(hit.mark)) return DONE;
+        if (!hit || (hit.mark.part !== "label" && hit.mark.part !== "link")) return DONE;
         if (!label && string && (await missesCurve(string, at))) return DONE;
         await place.switchTo(hit.mark.pr, hit.mark.sha);
         const indexed = await place.ensureIndex(hit.id);

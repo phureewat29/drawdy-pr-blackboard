@@ -71,7 +71,6 @@ const CARD: CodeCard = {
     name: "publishInvoiceEvent",
     status: "NEW",
     where: "src/billing/webhook.ts · 41–88",
-    canReadAll: true,
     links: [
         { word: "called by", chips: [{ link: "a", name: "handleStripeWebhook", colour: 0 }] },
         { word: "calls", chips: [{ link: "b", name: "queue.publish", colour: 1 }, { link: "c", name: "toInvoiceEvent", colour: null }] },
@@ -281,16 +280,16 @@ describe("start", () => {
     });
 
     it("opens a link to any page of a listed repository by its name on GitHub, whatever case was typed", () => {
-        show(start({ repos: ready([repo("zentryHQ", "drawdy", true, 6), ...REPOS]) }));
-        type("https://github.com/ZENTRYHQ/Drawdy/pulls?q=is%3Aopen");
-        expect([words($("list-label")), words(rows()[0])]).toEqual(["Repository", "Open zentryHQ/drawdy"]);
+        show(start({ repos: ready([repo("NorthwindHQ", "ledger", true, 6), ...REPOS]) }));
+        type("https://github.com/NORTHWINDHQ/Ledger/pulls?q=is%3Aopen");
+        expect([words($("list-label")), words(rows()[0])]).toEqual(["Repository", "Open NorthwindHQ/ledger"]);
         press("Enter");
         // One the list doesn't hold opens as typed: GitHub reads names in any case.
         type("git@github.com:other-org/Tools.git");
         expect(words(rows()[0])).toBe("Open other-org/Tools");
         press("Enter");
         expect(sent()).toEqual([
-            { type: "repo", owner: "zentryHQ", name: "drawdy" },
+            { type: "repo", owner: "NorthwindHQ", name: "ledger" },
             { type: "repo", owner: "other-org", name: "Tools" },
         ]);
     });
@@ -728,8 +727,9 @@ describe("reading", () => {
             "5 / 9",
         ]);
         all("#links .link")[1].click();
-        $("read-all").click();
-        expect(sent()).toEqual([{ type: "follow", link: "b" }, { type: "read-all" }]);
+        expect(words($("view-file"))).toBe("View file");
+        $("view-file").click();
+        expect(sent()).toEqual([{ type: "follow", link: "b" }, { type: "view-file" }]);
     });
 
     it("says the board is ready before a step, its warnings shut, and marks the step at Overview and Description", () => {

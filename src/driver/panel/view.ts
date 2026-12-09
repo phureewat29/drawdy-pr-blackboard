@@ -1,4 +1,4 @@
-import { chipOf, foldsOf, linkGroups, pinCard, whereOf } from "../../lib/board/card.ts";
+import { chipOf, linkGroups, whereOf } from "../../lib/board/card.ts";
 import { HOURLY, prRequests, type PrInfo, type Quota } from "../../lib/github/github.ts";
 import { lexMarkdown, markdownHtml } from "../../lib/render/markdown.ts";
 import type { Pin, Review } from "../../lib/board/review.ts";
@@ -58,7 +58,6 @@ export const currentCardOf = (review: Review, pin: Pin, colourOf: (link: string)
               status: chipOf(pin),
               where: whereOf(pin),
               links: linkGroups(pin, review).map((g) => ({ word: g.word, chips: g.links.map((c) => ({ ...c, colour: colourOf(c.link) })) })),
-              canReadAll: foldsOf(pinCard(pin, review)).length > 0,
           };
 
 /** Named by its PR when seen from another board. */

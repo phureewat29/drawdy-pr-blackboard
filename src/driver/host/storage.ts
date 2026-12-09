@@ -30,7 +30,7 @@ const NOTE_KEY = "github-token-owner";
 export type Storage = {
     /** The review last built for a PR, when it is for this head commit. */
     review: (pr: string, sha: string) => Promise<Review | null>;
-    /** Keeps a review as the parser sent it: compact, only what the board and Read all need. */
+    /** Keeps a review as the parser sent it: compact, only what the board and View file need. */
     saveReview: (pr: string, review: Review) => Promise<void>;
     parser: (file: string) => Promise<z.Infer<typeof parserEntry> | null>;
     saveParser: (file: string, sha256: string, data: Uint8Array<ArrayBuffer>) => Promise<void>;

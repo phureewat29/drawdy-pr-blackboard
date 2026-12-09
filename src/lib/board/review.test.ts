@@ -95,7 +95,7 @@ describe("buildReview on hono#5513", () => {
 });
 
 describe("buildReview on made-up PRs", () => {
-    it("finds two threads, breaks a cycle, and sends lone changes and unlinked docs to the bottom row", async () => {
+    it("finds two threads, breaks a cycle, hangs a lone change under its file's thread, and sends unlinked docs to the bottom row", async () => {
         const two = await reviewOf(twoThreads());
         const name = (id: string) => present(two.pins.find((x) => x.id === id)).name;
         expect(two.bands.map((b) => b.entries.map(name))).toEqual([["parseOptions()"], ["renderOutput()"]]);
@@ -107,7 +107,8 @@ describe("buildReview on made-up PRs", () => {
             "options.test.ts → normalizeFlag()",
             "render.test.ts → writeBanner()",
         ]);
-        expect(two.pins.filter((x) => x.lane === "rest").map((x) => x.name)).toEqual(["writeBanner()", "README.md", "render.test.ts"]);
+        expect(two.pins.filter((x) => x.lane === "rest").map((x) => x.name)).toEqual(["README.md", "render.test.ts"]);
+        expect(two.pins.find((x) => x.name === "writeBanner()")).toMatchObject({ lane: "under", band: 1 });
         expect(two.pins.find((x) => x.name === "options.test.ts")).toMatchObject({ lane: "under", band: 0 });
     });
 
@@ -164,6 +165,25 @@ describe("buildReview on made-up PRs", () => {
 });
 
 describe("Python, Go and Rust", () => {
+    it("name same-named cards after what holds them, joined as each language joins a member", async () => {
+        const model = (name: string, n: number) => `class ${name}:\n    class Meta:\n        ordering = ${n}\n`;
+        const modelPatch = (name: string, n: number) => `@@ -1,3 +1,3 @@\n class ${name}:\n     class Meta:\n-        ordering = 0\n+        ordering = ${n}`;
+        const shape = (name: string, n: number) => `struct ${name};\n\nimpl ${name} {\n    fn area(&self) -> u32 {\n        ${n}\n    }\n}\n`;
+        const shapePatch = (name: string, n: number) => `@@ -3,7 +3,7 @@\n impl ${name} {\n     fn area(&self) -> u32 {\n-        0\n+        ${n}\n     }\n }`;
+        const review = await small(
+            { "app/article.py": model("Article", 1), "app/author.py": model("Author", 2), "src/square.rs": shape("Square", 1), "src/circle.rs": shape("Circle", 2) },
+            { "app/article.py": modelPatch("Article", 1), "app/author.py": modelPatch("Author", 2), "src/square.rs": shapePatch("Square", 1), "src/circle.rs": shapePatch("Circle", 2) }
+        );
+        expect(review.pins.filter((p) => p.kind !== "pr").map((p) => p.name).toSorted()).toEqual(["Circle::area()", "Square::area()", "class Article.Meta", "class Author.Meta"]);
+    });
+
+    it("name same-named Java methods after their class", async () => {
+        const point = (name: string, n: number) => `class ${name} {\n    public String toString() {\n        return "${n}";\n    }\n}\n`;
+        const patch = (name: string, n: number) => `@@ -1,5 +1,5 @@\n class ${name} {\n     public String toString() {\n-        return "0";\n+        return "${n}";\n     }\n }`;
+        const review = await small({ "src/Point.java": point("Point", 1), "src/Line.java": point("Line", 2) }, { "src/Point.java": patch("Point", 1), "src/Line.java": patch("Line", 2) });
+        expect(review.pins.filter((p) => p.kind !== "pr").map((p) => p.name).toSorted()).toEqual(["Line.toString()", "Point.toString()"]);
+    });
+
     it("link through their resolver, as JavaScript and TypeScript do: calls, uses, and a test file's tests", async () => {
         const review = await small(
             {
@@ -279,5 +299,19 @@ describe("the two Vite cases", () => {
         );
         expect(present(review.pins.find((p) => p.kind === "file")).name).toBe("css.ts imports");
         expect(review.links.filter((l) => l.from === "file:src/css.ts").map((l) => `${l.kind} → ${l.to}`)).toEqual(["imports → src/asset.ts:5"]);
+    });
+
+    it("names cards that share a name after what holds them, and leaves a name no other card has as it is", async () => {
+        const story = (name: string, n: number) => `export const ${name} = {\n  args: { size: "small" },\n  play: async () => {\n    await check(${n})\n  },\n}\n`;
+        const patch = (name: string, n: number) => `@@ -1,6 +1,6 @@\n export const ${name} = {\n   args: { size: "small" },\n   play: async () => {\n-    await check(0)\n+    await check(${n})\n   },\n }`;
+        const review = await small(
+            { "src/button.stories.tsx": story("Primary", 1), "src/card.stories.tsx": story("Loading", 2), "src/check.ts": "export function check(n: number) {\n  return n + 1\n}\n" },
+            {
+                "src/button.stories.tsx": patch("Primary", 1),
+                "src/card.stories.tsx": patch("Loading", 2),
+                "src/check.ts": "@@ -1,3 +1,3 @@\n export function check(n: number) {\n-  return n\n+  return n + 1\n }",
+            }
+        );
+        expect(review.pins.filter((p) => p.kind !== "pr").map((p) => p.name).toSorted()).toEqual(["Loading.play()", "Primary.play()", "check()"]);
     });
 });

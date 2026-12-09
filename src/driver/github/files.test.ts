@@ -18,7 +18,7 @@ const rawHost = () => {
     return { read: (path: string, repo = "honojs/hono") => read(repo, "sha1", path, false), asked, setDown: (value: boolean) => (net.down = value) };
 };
 
-describe("the files View full file reads", () => {
+describe("the files View file reads", () => {
     it("reads each file at its commit from raw.githubusercontent.com once a session", async () => {
         const { read, asked } = rawHost();
         expect(await read("src/f0.ts")).toBe(files["src/f0.ts"]);

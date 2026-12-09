@@ -83,7 +83,6 @@ const VIEWS: Record<string, PanelView> = {
                 { word: "called by", chips: [{ link: "a", name: `Dispatcher.${"route_".repeat(12)}request()`, colour: 0 }] },
                 { word: "calls", chips: [{ link: "b", name: `${"x".repeat(90)}()`, colour: 1 }] },
             ],
-            canReadAll: true,
         },
     },
     loading: loadingOf(base, {

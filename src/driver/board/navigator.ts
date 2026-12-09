@@ -50,8 +50,8 @@ export type Navigator = {
     /** The description (step 1): the PR card current, and the camera on it. */
     description: () => Promise<Done>;
     follow: (link: string) => Promise<Done>;
-    /** Opens Read all for the current card, at its first change. */
-    readAll: () => Promise<Done>;
+    /** Opens View file for the current card, at its first line. */
+    viewFile: () => Promise<Done>;
     /** Follows a click on the board. False when no clicked element is PR Blackboard's. */
     click: (ids: readonly string[], at: Point) => Promise<Result<boolean, Failure>>;
     closePopover: () => Promise<void>;
@@ -292,7 +292,7 @@ export const createNavigator = ({ ddp, popover, changed, loadReview, readFile }:
             return DONE;
         },
         follow,
-        readAll: async () => (place.at.current ? panes.readAll(place.at.current, null) : DONE),
+        viewFile: async () => (place.at.current ? panes.file(place.at.current, null) : DONE),
         click,
         closePopover: () => {
             panes.moveOn();

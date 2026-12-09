@@ -20,7 +20,7 @@ calls a line.
   bottom, each thread of the change with its tests under it, then the rest.
   Next and Previous follow that one order.
 - The board works alone. With the panel closed, after a reload or on a
-  teammate's screen, strings, fold rows, Read all and View full file work
+  teammate's screen, strings, fold rows and View file work
   from the marks on the board. The panel adds what only it can: open a PR,
   walk the cards in order, list every link of a card, drawn or not.
 - Where you are belongs to each reader: it lives in the driver and shows in
@@ -40,10 +40,11 @@ calls a line.
 | Dashed string or card border | Unchanged code |
 | Green row, `NEW` chip | Added lines; a declaration that is all new |
 | Red row | Deleted lines |
-| `→` in a card's or Read all's gutter | This line calls another card |
-| A row ending `Read all` | The card hides code; the row opens Read all |
-| File icon and `View full file`, a card's last row | Opens the card's whole file at the head commit |
+| `→` in a card's gutter | This line calls another card |
+| A fold row, `⋯ 23 lines` | Lines the card hides; the row opens View file there |
+| File icon and `View file`, a card's last row | Opens the card's whole file at the head commit, the PR's changes inline |
 | Grey rail by the whole file's line numbers | The card's own lines |
+| A thin frame, a path above its cards | Every card of that file |
 | `Private` chip on the PR card | The repository is private, and anyone who can open the board can read its cards |
 
 The labels say what strings mean, so the board needs no legend.
@@ -79,7 +80,9 @@ and they export with the board.
 - A **test file** covers the declarations it has a `tests` link to; a file
   name alone is no evidence. It hangs under the first thread whose change
   cards it covers. A file card whose links all go into one thread hangs
-  under it too. Together they make the **row under** the band.
+  under it too, and so does a card that links into no thread when the
+  thread is made of its file alone, so that file's cards sit together.
+  Together they make the **row under** the band.
 - Everything else goes in the **bottom row**: lone declarations, docs,
   config, and tests of those.
 - **The card limit** counts the PR card and context cards. Cards fill band
@@ -180,7 +183,18 @@ the first changed row, else the first. Docs and config link to nothing.
   by where its links pull, keeping the order whose straight-line strings
   cross least.
 - A card in the row under goes centred under the cards it links to, else
-  under each of them in turn.
+  under each of them in turn; a card that links to none starts under its
+  file's first card.
+- The bottom row goes file by file, each test after the file whose card it
+  covers. A file's cards stay on one line when one holds them, and files
+  and lines stand 96 apart, room for a frame.
+- **Files.** A file with two or more cards gets a frame when one frame holds
+  them all and no other file's card: a thin grey rounded rect 16 round the
+  cards, the path above them in mono, cut at a folder from the left when
+  long. Cards a thread spreads out stay unframed, since a frame round part of
+  a file would read as all of it. Frames sit under the cards and have no
+  fill, so a click goes through to the board, and labels keep clear of the
+  paths.
 - Nothing is grouped, so a click selects one card.
 - **Drags.** A drag moves a card and its strings' ends. Drawdy keeps the
   bends where they are and can't set them, so a string can't be re-routed
@@ -263,21 +277,26 @@ string stays.
 - A change card shows its first line, each changed line with a little
   context, each row that calls another card, and folds the rest
   (`⋯ 23 lines`). Past `CARD.maxRows`, plain context goes first and the last
-  fold reads `⋯ 18 more lines · Read all`; rows that start a string stay. A
+  fold reads `⋯ 18 more lines`; rows that start a string stay. A
   fold never hides a single line. Changed words are marked. A card shows
   only its own lines: those of a card nested in it fold.
-- **Nothing hidden without a way to it.** A card hides code exactly when a
-  row says `Read all`: a fold, a line cut short at the card's widest, or a
-  test card's bodies. That holds with the panel closed, and the panel offers
-  Read all for exactly those cards.
-- **View full file** ends every code, test and file card, except one that
-  already shows its whole file, a removed file's card, and the PR card.
-- The header holds the name, a chip (`NEW`, `UNCHANGED` or `TESTS` only), the
-  path and lines, and `+N −M` (none on a context card). A method's name that
-  doesn't fit loses its type from the left, never the method; Read all and
-  the panel show it whole.
-- A test card lists its case names, groups bold, and keeps its code for Read
-  all. A context card shows a few rows. A file card shows the file's excerpt.
+- **Nothing hidden without a way to it.** `View file` ends every code, test
+  and file card, except one that already shows its whole file, a removed
+  file's card, and the PR card. A fold row opens it at the folded lines.
+  That holds with the panel closed, and the panel offers View file for every
+  code card.
+- The header's first line holds the name, a chip (`NEW`, `UNCHANGED` or
+  `TESTS` only) and `+N −M` (none on a context card); the second, the path
+  and lines, its folders giving way first so the file's own name always
+  shows. A method's name that doesn't fit loses its type from the left,
+  never the method; the panel shows it whole.
+- Cards that share a name add the name of what holds them, joined as their
+  language joins a member to its type: `Primary.play()` beside
+  `Loading.play()`, `class Article.Meta`, `Shape::area()`. A name that
+  already carries its holder, as Go's `Server.Start()` does, and a name no
+  other card has stay as they are.
+- A test card lists its case names, groups bold, and keeps its code for View
+  file. A context card shows a few rows. A file card shows the file's excerpt.
 - Cards are inert HTML on a fixed row grid: their iframes can't report a
   click, so clicks arrive as `scene:click` with canvas coordinates and map
   back to rows. A card holds no link, since a driver can't open a page.
@@ -316,36 +335,36 @@ string stays.
 **Listening.** PR Blackboard subscribes to board clicks, removals,
 replacements and the Escape key when Drawdy starts it, not when the panel
 opens, so the board works without the panel. It watches camera moves and
-window resizes only while Read all is open. It acts on the local reader's
+window resizes only while the View file pane is open. It acts on the local reader's
 gestures alone.
 
 **Marks.** Every element carries `meta.prBlackboard` (`driver/board/elements.ts`):
 a card's pin, name, size and click rows; a string's link, kind, ends and
-colour as pinned. A click costs one read of the clicked elements. A string
-or label click reads the board's marks once into an index. Following a
-string and moving the camera need no review and no GitHub request; Read all
-and View full file load the review (this device's copy, else GitHub) when
-they first open.
+colour as pinned; a frame's file. A click costs one read of the clicked
+elements. A string or label click reads the board's marks once into an
+index. Following a string and moving the camera need no review and no GitHub
+request; View file loads the review (this device's copy, else GitHub) when
+it first opens.
 
 Drawdy lists every element under a click; a card wins over a label, and a
 label over a string. A string counts only near its drawn curve.
 
 | Click on | What happens |
 |---|---|
-| A fold row | The card becomes current, the selection clears, and Read all opens at that row's lines |
-| `View full file` | The card becomes current, the selection clears, and the pane opens with the card's whole file |
+| A fold row | The card becomes current, the selection clears, and View file opens at that row's lines |
+| `View file` | The card becomes current, the selection clears, and View file opens at the card's first line |
 | A string or its label | Follow it to its far end from the current card, else to the end it points at; the camera flies |
-| Anywhere else on a card | It becomes current and the panel shows it; the camera stays. Read all closes unless the card was already current |
+| Anywhere else on a card | It becomes current and the panel shows it; the camera stays. The pane closes unless the card was already current |
 
 With the start or a repository view showing, a click on a board brings back
 that board's reading view. A click on empty board does nothing: Drawdy sends
-no event for it, so Read all stays until ✕, Esc, another card or a move.
+no event for it, so the pane stays until ✕, Esc, another card or a move.
 
 | Reader | What works |
 |---|---|
 | Closed the panel | Everything above; reopening the panel shows the current card |
-| Reloaded, panel never reopened | Everything above; Read all loads this device's copy of the review |
-| A teammate with PR Blackboard | Everything above, with no GitHub request until Read all opens; then the review loads from GitHub |
+| Reloaded, panel never reopened | Everything above; View file loads this device's copy of the review |
+| A teammate with PR Blackboard | Everything above, with no GitHub request until View file opens; then the review loads from GitHub |
 | A teammate without it | Static cards and strings, nothing clickable |
 
 **Camera.** The usable view is the screen less Drawdy's toolbar, the panel's
@@ -358,31 +377,35 @@ minimap. The card wins over the names. The camera stays when the card
 already shows whole, at reading zoom and clear of the minimap. A click never
 moves the camera.
 
-## 8. Read all and the whole file
+## 8. View file
 
 - One pane on the board right of its card, opened from a fold row, the
-  panel's `Read all` or `View full file`; never from a plain click. Read all
-  shows the whole declaration of a change or context card, or the file's
-  diff of a test or file card: unified, wrapped, scrolled to the folded
-  lines or the first change, its call rows marked `→`. The PR card has none.
-- It has a fixed size in canvas units and pans and zooms with the cards. A
+  card's `View file` row or the panel's `View file`; never from a plain
+  click. It shows the whole file at the head commit with the PR's changes
+  inline, as GitHub shows an expanded diff: every head line with its number,
+  added lines tinted and marked as on the cards, each deleted line where it
+  stood, with no number. Its header names the path and
+  `PR head 444dfb9 · 77 lines`, and the card's own lines sit on a rail. It
+  opens at the fold's lines, else the card's first line. The PR card has
+  none.
+- A file it can't show whole falls back to the card's own diff with a note
+  that says why: a removed file, a file GitHub didn't send, or one past the
+  length limit. A file that isn't text or is empty says so.
+- It has a fixed width in canvas units and pans and zooms with the cards. A
   floating element sits in screen space, so the pane is placed again on
-  every camera move. It opens readable: when the zoom is out of reading range
-  or the pane has no room, the camera flies first.
+  every camera move. It opens full screen: the camera brings the pane's top
+  under Drawdy's toolbar, the card's right 240 beside it, at reading zoom,
+  and the pane runs to the foot of the usable view.
 - It never covers Drawdy's toolbar or the panel: it sits in a clip box the
   size of the usable view and slides under them as the cards do.
 - Dragged by its header, it moves with the pointer, its header kept where it
   can be grabbed again; dropped, it pans and zooms with the board. It closes
   on ✕, Esc, a click on another card, or any move from the panel; nothing
   about it is remembered.
-- **The whole file** opens in the same pane, which Read all and it take in
-  turns. Its header names the path and `PR head 444dfb9 · 77 lines`. Every
-  line shows with its head number; the PR's added lines are tinted and
-  marked as on the cards, and the card's own lines sit on a rail. It is read
-  at the head commit, which costs a public PR no API quota; the session
-  keeps the last few files, and a failed read is tried again on the next
-  click. A file that isn't there, isn't text, is too long or is empty says
-  so. A file that arrives after the reader moved on opens nothing.
+- The file comes from raw.githubusercontent.com, which costs a public PR no
+  API quota; the session keeps the last few files, and a failed read is
+  tried again on the next click. A file that arrives after the reader moved
+  on opens nothing.
 
 ## 9. The panel
 
@@ -421,8 +444,7 @@ a PR loads cancels the open, and nothing is pinned.
   `– / 10` at an unchanged card) and Next.
   - At the PR card: the private notice, the warnings (shut until opened),
     then the whole description.
-  - At a code card: its name and chip, `Read all` when the card hides code,
-    its path and lines, then its links by kind (`called by`, `used by`,
+  - At a code card: its name and chip, `View file`, its path and lines, then its links by kind (`called by`, `used by`,
     `tested by`, `imported by`, `calls`, `uses`, `tests`, `imports`), each
     card named in board order and in its string's colour, or the text colour
     when the link has no string. The colour comes from the string's mark, so
@@ -431,7 +453,7 @@ a PR loads cancels the open, and nothing is pinned.
   - Before the first step: a line on how to start.
 - **Keys.** `←` and `→` step while the reading view has focus, except in a
   region that scrolls, where they scroll it. Esc dismisses a question, else
-  closes Read all.
+  closes the View file pane.
 - **Rebuild** reads the PR from GitHub again, ignoring this device's copy,
   and asks first when that costs more than the usual 2 requests. It pins the
   new board where the old PR card stands, then removes the old board's
@@ -454,13 +476,14 @@ server on a local board, in light and dark:
 1. hono#5513 arrives in one add call and one undo removes it; strings and
    labels look as in the preview, with no hooks; no console errors.
 2. After a reload, with the panel never reopened, a label click follows its
-   string and a fold row opens Read all.
-3. After Next, no card keeps Drawdy's selection; at 1280 × 800 Read all on
-   `#dispatch()` opens right of the card and slides under the panel's strip.
+   string and a fold row opens View file.
+3. After Next, no card keeps Drawdy's selection; at 1280 × 800 View file on
+   `#dispatch()` opens right of the card, its top under the toolbar, and
+   slides under the panel's strip.
    Back keeps the board, and a click on a card returns to its reading view.
-4. Read all opens readable, then pans, zooms and drags with the board.
-5. Switching Drawdy's theme turns every card and Read all at once, with no
-   undo step and Read all's page not reloaded.
+4. View file opens full screen, then pans, zooms and drags with the board.
+5. Switching Drawdy's theme turns every card and the pane at once, with no
+   undo step and the pane's page not reloaded.
 6. Rebuild on hono rebuilds in place; Clear takes its cards off, a shape of
    the reader's stays, one ⌘Z brings the board back, and a click on its PR
    card reads it again.
