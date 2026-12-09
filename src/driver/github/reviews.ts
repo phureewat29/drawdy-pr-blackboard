@@ -1,7 +1,7 @@
 /** A PR's review: this device's copy when it has one for the head commit, else read from GitHub and built by the parser. */
 
 import { count } from "../../lib/core/text.ts";
-import { prRequests, type Github, type PrFile, type PrInfo } from "../../lib/github/github.ts";
+import { prRequests, type Github, type PrFile, type PrInfo, type Quota } from "../../lib/github/github.ts";
 import type { BoardPlan } from "../../lib/board/layout.ts";
 import type { Review } from "../../lib/board/review.ts";
 import { parsePrUrl, prKey, shortRef, type PrRef } from "../../lib/github/pr-ref.ts";
@@ -10,6 +10,7 @@ import { inWords, type Failure } from "../report/failure.ts";
 import type { Parser } from "../parser/parser.ts";
 import type { Progress } from "../report/progress.ts";
 import type { Storage } from "../host/storage.ts";
+import { readsLeft } from "./quota.ts";
 
 /** A review, with its board's plan when it was just built. */
 type Loaded = { review: Review; plan: BoardPlan | null };
@@ -21,7 +22,8 @@ export type Reviews = {
     at: (key: string, sha: string, progress: Progress) => Promise<Result<Review, Failure>>;
 };
 
-export const createReviews = ({ github, store, parser }: { github: Github; store: Pick<Storage, "review" | "saveReview">; parser: Parser }): Reviews => {
+/** `quota` is the token's count after the last answer from GitHub's API, which a private PR's file reads spend. */
+export const createReviews = ({ github, store, parser, quota = () => null }: { github: Github; store: Pick<Storage, "review" | "saveReview">; parser: Parser; quota?: () => Quota | null }): Reviews => {
     /** The PR and file list last read, so a retry after the parser failed costs no GitHub request. */
     const state: { lastRead: { key: string; pr: PrInfo; files: PrFile[] } | null } = { lastRead: null };
 
@@ -46,7 +48,7 @@ export const createReviews = ({ github, store, parser }: { github: Github; store
         const files = listed.value;
         state.lastRead = { key, pr, files };
         progress.step("pr", "done", big ? { note: `${count(requests)} GitHub requests` } : {});
-        const built = await parser.analyse(pr, files, progress);
+        const built = await parser.analyse(pr, files, progress, pr.private ? readsLeft(quota()) : null);
         if (!built.ok) return built;
         const { review, plan } = built.value;
         progress.step("link", "done");

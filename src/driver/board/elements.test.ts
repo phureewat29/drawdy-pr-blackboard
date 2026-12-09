@@ -11,7 +11,7 @@ describe.each([
     ["hono#5513", () => reviewOf(honoFixture())],
     ["two threads and a cycle", () => reviewOf(twoThreads())],
     ["a column of mixed widths", () => reviewOf(mixedWidths())],
-    ["a 32-card board", () => reviewOf(crowded())],
+    ["a full board", () => reviewOf(crowded())],
     ["excalidraw#12237", () => reviewOf(excalidrawFixture())],
 ])("reviewElements on %s", (_, make) => {
     const board = loaded(async () => {

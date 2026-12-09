@@ -85,7 +85,7 @@ and they export with the board.
   Together they make the **row under** the band.
 - Everything else goes in the **bottom row**: lone declarations, docs,
   config, and tests of those.
-- **The card limit** counts the PR card and context cards. Cards fill band
+- **The card limit**, 100, counts the PR card and context cards. Cards fill band
   by band, each thread whole with its context card and row under, then the
   bottom row: code, then docs and config, then generated files, biggest
   changes first. When a thread has more entries than room, parts grown from
@@ -125,7 +125,9 @@ no failure.
 
 1. The changed code and test files, up to `READ`'s caps; past them, the
    largest changes in the PR's main languages, spread over its top-level
-   folders. Code no parser reads is read for its diff, so a file GitHub
+   folders. A private PR's files cost a request each, so they take at most
+   half of what the token has left this hour, less 20 kept back, and the
+   imports the other half. Code no parser reads is read for its diff, so a file GitHub
    sends no patch for is left out, unless it was added whole: its text
    gives the patch. Every file read is parsed, however much there is: a
    parse budget once left 27 of a Rust rewrite's 37 files without strings.

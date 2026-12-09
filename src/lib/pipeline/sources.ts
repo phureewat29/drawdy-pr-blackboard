@@ -48,13 +48,20 @@ const pickFiles = (files: readonly PrFile[], max: number): PrFile[] => {
     return files.filter((f) => picked.has(f));
 };
 
-// Code no parser reads is read for its diff, so one with no patch is left out unless added whole.
-export const changedSources = (files: readonly PrFile[]): { read: PrFile[]; left: number } => {
+/**
+ * Code no parser reads is read for its diff, so one with no patch is left out unless added whole. A private PR's token
+ * has only so many requests (`allowed`): the changed files take half, code first, and what they import the rest.
+ * `short` counts the files left for want of requests.
+ */
+export const changedSources = (files: readonly PrFile[], allowed = Infinity): { read: PrFile[]; left: number; short: number } => {
+    const room = Math.floor(allowed / 2);
     const live = files.filter((f) => f.status !== "removed");
     const code = live.filter((f) => roleOf(f.path) === "code" && languageOf(f.path) !== "text" && (linkerOf(f.path) !== undefined || f.patch !== undefined || f.status === "added"));
     const tests = live.filter((f) => roleOf(f.path) === "test" && linkerOf(f.path) !== undefined && !linkerOf(f.path)?.local);
-    const read = [...pickFiles(code, READ.code), ...pickFiles(tests, READ.tests)];
-    return { read, left: code.length + tests.length - read.length };
+    const codeRead = pickFiles(code, Math.min(READ.code, room));
+    const read = [...codeRead, ...pickFiles(tests, Math.min(READ.tests, room - codeRead.length))];
+    const capped = Math.min(code.length, READ.code) + Math.min(tests.length, READ.tests);
+    return { read, left: code.length + tests.length - read.length, short: capped - read.length };
 };
 
 // Each own linker's session starts before the reads; what the sessions ask for next (the typings the configs name) comes after.
@@ -94,11 +101,11 @@ const existsAt = (files: readonly PrFile[], { texts, found }: Store) => {
     return (path: string): boolean | undefined => (texts.has(path) || found.get(path) === true ? true : (there.get(path) ?? found.get(path)));
 };
 
-export const readSources = async (files: readonly PrFile[], read: Read, parse: Parse): Promise<Result<Sources, ParserUnavailable>> => {
+export const readSources = async (files: readonly PrFile[], read: Read, parse: Parse, allowed = Infinity): Promise<Result<Sources, ParserUnavailable>> => {
     const store = createStore(read, parse);
     // Each own linker's reading of the PR, started before anything is read.
     const sessions = new Map(LINKERS.flatMap((l) => (l.kind === "own" ? [[l, l.session(store.once)] as const] : [])));
-    const changed = changedSources(files).read;
+    const changed = changedSources(files, allowed).read;
     const parsedChanged = changed.flatMap((f) => (linkerOf(f.path) !== undefined ? [f.path] : []));
     const took = await readChanged(store, sessions, changed, parsedChanged);
     if (!took.ok) return took;
@@ -109,7 +116,7 @@ export const readSources = async (files: readonly PrFile[], read: Read, parse: P
     const known = new Set(store.texts.keys());
     for (const session of sessions.values()) await session.settle?.();
     const reads = createModuleReads(store, known, files);
-    const budget = createBudget(store, markers.onlyMarkers);
+    const budget = createBudget(store, markers.onlyMarkers, allowed);
     const imported = await readImports(store, sessions, parsedChanged, reads, markers, budget);
     if (!imported.ok) return imported;
     const exists = existsAt(files, store);

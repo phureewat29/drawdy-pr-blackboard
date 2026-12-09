@@ -9,7 +9,7 @@ import * as z from "../../vendor/zod.ts";
 import type { Ddp } from "./ddp.ts";
 
 /** Bump when the shape of a stored review, or how a review is built, changes, so old copies are refetched. */
-const REVIEW_VERSION = 14;
+const REVIEW_VERSION = 15;
 
 /**
  * A stored review's envelope. Its body is the parser's output as it was sent: a full Review schema would cost the

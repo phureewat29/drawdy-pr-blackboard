@@ -1,5 +1,6 @@
 import { isNotNil, range, sumBy, takeWhile, uniq } from "../vendor/es-toolkit.ts";
 import type { PrFile, PrInfo } from "../lib/github/github.ts";
+import { LIMITS } from "../lib/board/limits.ts";
 
 /** A function in a synthetic source file: what it calls, and how it changed. */
 type FakeFunction = {
@@ -155,23 +156,23 @@ export const mixedWidths = () =>
         },
     ]);
 
-/** More changes than a board holds: three threads, lone functions and docs past the 32-card limit. */
+/** More changes than a board holds: three threads of six, lone functions to one past the card limit, and docs. */
 export const crowded = () =>
     syntheticPr("refactor: split the pipeline into steps", [
         ...range(3).map((t) => ({
             path: `src/thread${t}.ts`,
             functions: range(6).map((i) => ({ name: `step${t}x${i}`, calls: i < 5 ? [`step${t}x${i + 1}`] : [], change: "changed" as const })),
         })),
-        ...range(14).map((i) => ({ path: `src/lone${String(i).padStart(2, "0")}.ts`, functions: [{ name: `alone${i}`, change: "changed" as const }] })),
+        ...range(LIMITS.cards - 18).map((i) => ({ path: `src/lone${String(i).padStart(3, "0")}.ts`, functions: [{ name: `alone${i}`, change: "changed" as const }] })),
         ...range(16).map((i) => ({ path: `docs/page${String(i).padStart(2, "0")}.md`, text: [`Page ${i}.`] })),
     ]);
 
-/** Sixty changed functions in four files, none calling another; with `docs`, a README too. */
-export const sixtyFunctions = (docs = false) =>
-    syntheticPr("chore: touch sixty functions", [
+/** 29 changed functions more than the board has room for, in four files, none calling another; with `docs`, a README too. */
+export const pastTheLimit = (docs = false) =>
+    syntheticPr("chore: touch every function", [
         ...Array.from({ length: 4 }, (_, f) => ({
             path: `src/part${f}.ts`,
-            functions: Array.from({ length: 15 }, (_, i) => ({ name: `part${f}fn${i}`, change: "changed" as const })),
+            functions: Array.from({ length: (LIMITS.cards + 28) / 4 }, (_, i) => ({ name: `part${f}fn${i}`, change: "changed" as const })),
         })),
         ...(docs ? [{ path: "README.md", text: ["Notes."] }] : []),
     ]);

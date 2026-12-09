@@ -21,7 +21,8 @@ export type ParserProgress = Pick<Progress, "parser" | "chosen" | "read" | "foll
 
 export type Parser = {
     /** Fails on GitHub's refusal of a file, or the parser's failure. */
-    analyse: (pr: PrInfo, files: readonly PrFile[], progress: ParserProgress) => Promise<Result<Built, Failure>>;
+    /** `reads` caps the requests a private PR's files may take, null for a public PR. */
+    analyse: (pr: PrInfo, files: readonly PrFile[], progress: ParserProgress, reads?: number | null) => Promise<Result<Built, Failure>>;
 };
 
 type Analysis = {
@@ -54,7 +55,7 @@ const handle = (a: Analysis, message: Exclude<FromWorker, { type: "raw" | "file"
     if (message.id !== a.request.id) return;
     switch (message.type) {
         case "chosen":
-            return a.progress.chosen(message.paths, message.left);
+            return a.progress.chosen(message.paths, message.left, message.short);
         case "read":
             return a.progress.read(message.path, message.state);
         case "followed":
@@ -117,9 +118,9 @@ export const createParser = (deps: { storage: Pick<Storage, "parser" | "savePars
         return got.ok ? got.value : null;
     };
 
-    const run = async (pr: PrInfo, files: readonly PrFile[], progress: ParserProgress): Promise<Result<Built, Failure>> => {
+    const run = async (pr: PrInfo, files: readonly PrFile[], progress: ParserProgress, reads: number | null): Promise<Result<Built, Failure>> => {
         const built = deferred<Result<Built, Failure>>();
-        const a: Analysis = { request: { type: "analyse", id: state.begun++, pr, files: [...files] }, progress, files: openFiles(grammars, progress), restarted: false, done: built.resolve };
+        const a: Analysis = { request: { type: "analyse", id: state.begun++, pr, files: [...files], reads }, progress, files: openFiles(grammars, progress), restarted: false, done: built.resolve };
         state.analysis = a;
         const posted = link.post(a.request);
         if (!posted.ok) return posted;
@@ -131,10 +132,10 @@ export const createParser = (deps: { storage: Pick<Storage, "parser" | "savePars
     };
 
     return {
-        analyse: (pr, files, progress) =>
+        analyse: (pr, files, progress, reads = null) =>
             queue(() => {
                 link.busy();
-                return run(pr, files, progress).finally(() => {
+                return run(pr, files, progress, reads).finally(() => {
                     state.analysis = null;
                     link.rest();
                 });

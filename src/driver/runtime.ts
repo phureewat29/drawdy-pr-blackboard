@@ -66,7 +66,7 @@ export const createRuntime = (args: Parameters<DriverModule["activate"]>[0]): Ru
     const storage = createStorage(ddp);
     const access = createAccess({ ddp, storage, fetch: net.fetch, changed: push });
     const github = createGithub(net.fetch, access);
-    const reviews = createReviews({ github, store: storage, parser: createParser({ storage, fetch: fetchGithubOrJsdelivr, github }) });
+    const reviews = createReviews({ github, store: storage, parser: createParser({ storage, fetch: fetchGithubOrJsdelivr, github }), quota: net.quota });
     const pinning = { ddp, generateId: args.generateId };
     const channel = createChannel({ ddp, styling: () => state.styling });
     const popover = createPopover({ ddp, theme: () => state.styling.theme });

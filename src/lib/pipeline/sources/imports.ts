@@ -100,11 +100,12 @@ export const createModuleReads = ({ once, texts }: Store, known: ReadonlySet<str
 
 type Budget = ReturnType<typeof createBudget>;
 
-// A file read only as a package marker is still to take.
-export const createBudget = ({ once, texts, take }: Store, onlyMarkers: ReadonlySet<string>) => {
+// A file read only as a package marker is still to take. Once the open's requests (`allowed`, a miss included) are spent,
+// no file is taken: lookups under way still finish.
+export const createBudget = ({ once, texts, take, requests }: Store, onlyMarkers: ReadonlySet<string>, allowed: number) => {
     const taken = new Set([...texts.keys()].filter((p) => !onlyMarkers.has(p)));
     const before = taken.size;
-    const spent = () => taken.size - before >= READ.imports;
+    const spent = () => taken.size - before >= READ.imports || requests() >= allowed;
     const room = (path: string) => !taken.has(path) && !spent();
     const takeImported = async (path: string, text: string | null): Promise<Result<void, ParserUnavailable>> => {
         if (!room(path) || !usable(text)) return DONE;

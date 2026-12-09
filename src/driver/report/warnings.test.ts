@@ -5,10 +5,11 @@ import { cardLimit, listCut, noDiff, notFound, notRead, quotaLow, tooLong, warni
 
 describe("what a board can't show", () => {
     it("says each in a short title and a plain detail line, numbers grouped and plurals right", () => {
-        expect(cardLimit({ functions: 7758, files: 2151 })).toEqual({ title: "Card limit reached", detail: "The board holds 32 cards: 7,758 functions and 2,151 files not pinned." });
-        expect(cardLimit({ functions: 1, files: 0 })?.detail).toBe("The board holds 32 cards: 1 function not pinned.");
+        expect(cardLimit({ functions: 7758, files: 2151 })).toEqual({ title: "Card limit reached", detail: "The board holds 100 cards: 7,758 functions and 2,151 files not pinned." });
+        expect(cardLimit({ functions: 1, files: 0 })?.detail).toBe("The board holds 100 cards: 1 function not pinned.");
         expect(cardLimit({ functions: 0, files: 0 })).toBeNull();
-        expect(notRead(1517)).toEqual({ title: "1,517 files not read", detail: "PR Blackboard reads up to 40 code and 40 test files, so some cards have no lines." });
+        expect(notRead(1517)).toEqual({ title: "1,517 files not read", detail: "PR Blackboard reads up to 1,000 code and 1,000 test files, so some cards have no lines." });
+        expect(notRead(1517, 20)).toEqual({ title: "1,517 files not read", detail: "Your token has too few GitHub requests left this hour to read them all, so some cards have no lines." });
         expect(notRead(0)).toBeNull();
         expect(tooLong(["a.rs"])).toEqual({ title: "1 file too long to read", detail: "Over 400,000 characters, so its cards have no lines." });
         expect(tooLong(["a.rs", "b.rs", "c.rs", "d.ts"])?.title).toBe("4 files too long to read");
@@ -44,7 +45,7 @@ describe("what a board can't show", () => {
         const review = await reviewOf(honoFixture());
         expect(warningsOf(review, undefined, null, 0)).toEqual([]);
         const big: Review = { ...review, unpinned: { functions: 7758, files: 2151 } };
-        expect(warningsOf(big, { left: 1517, long: ["src/compose.ts"], missing: [] }, { left: 2, limit: 60, resetAt: 0 }, 0).map((w) => w.title)).toEqual([
+        expect(warningsOf(big, { left: 1517, short: 0, long: ["src/compose.ts"], missing: [] }, { left: 2, limit: 60, resetAt: 0 }, 0).map((w) => w.title)).toEqual([
             "Card limit reached",
             "2 GitHub requests left",
             "1,517 files not read",

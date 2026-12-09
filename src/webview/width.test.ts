@@ -44,9 +44,9 @@ const base: ReadingView = {
     shortRef: "acme/billing-and-invoicing-service#48213",
     pr: { title: segments("Move the billing webhook onto `queue` and retry failed invoices with exponential backoff"), state: "merged", additions: 18240, deletions: 9512, author: "a-very-long-github-login-name", files: 1234 },
     private: true,
-    total: 33,
-    cards: 32,
-    current: 27,
+    total: 101,
+    cards: 100,
+    current: 99,
     hasPrevious: true,
     hasNext: true,
     card: { kind: "pr", description: markdownHtml(lexMarkdown(DESCRIPTION), "page") },
@@ -68,7 +68,7 @@ const loadingOf = (view: ReadingView, more: Pick<LoadingView, "loading" | "warni
 });
 const VIEWS: Record<string, PanelView> = {
     description: base,
-    // The confirms at their widest: 32 cards, and a rebuild of 3,000 files, 31 of 60 requests.
+    // The confirms at their widest: 100 cards, and a rebuild of 3,000 files, 31 of 60 requests.
     "clear confirm": base,
     "rebuild confirm": { ...base, rebuildCost: { files: 3000, requests: 31, limit: 60 } },
     "code card": {
@@ -230,7 +230,7 @@ const inChrome = <T>(page: string): Record<string, T> => {
         expect([short, root]).toEqual(["src/a.ts", "README.md"]);
     });
 
-    it("fits the toolbar at 28 / 33: Overview, Description, then the stepper at the right edge", () => {
+    it("fits the toolbar at 100 / 101: Overview, Description, then the stepper at the right edge", () => {
         const { tools } = got().description;
         expect(["previous", "next"].map((id) => tools[id].width)).toEqual([30, 30]);
         expect([tools.next.right, tools.position.left - tools.previous.right, tools.next.left - tools.position.right]).toEqual([308, 4, 4]);

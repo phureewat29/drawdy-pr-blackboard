@@ -3,7 +3,7 @@
  * the driver for each file it reads and for the parser's files, which only the driver can keep and check.
  */
 
-import type { PrFile, PrInfo } from "../lib/github/github.ts";
+import type { PrInfo } from "../lib/github/github.ts";
 import { grammarOf } from "../lib/registry/language.ts";
 import { linkerOfGrammar, parseFile, parseInputOf } from "../lib/pipeline/linking.ts";
 import { analyse } from "../lib/pipeline/analyse.ts";
@@ -100,13 +100,14 @@ export const serve = (post: (message: FromWorker) => void, start: (runtime: Uint
         };
     };
 
-    const run = async ({ id, pr, files }: { id: number; pr: PrInfo; files: PrFile[] }) => {
-        const { read, left } = changedSources(files);
+    const run = async ({ id, pr, files, reads }: Extract<ToWorker, { type: "analyse" }>) => {
+        const budget = reads ?? Infinity;
+        const { read, left, short } = changedSources(files, budget);
         const changed = read.map((f) => f.path);
         post({ type: "load", id, grammars: uniq(changed.map(grammarOf).filter(isNotNil)) });
-        post({ type: "chosen", id, paths: changed, left });
-        const reads = reporting(id, changed, (path) => raw(id, pr, path));
-        const built = await analyse(pr, files, reads.read, reads.parse);
+        post({ type: "chosen", id, paths: changed, left, short });
+        const reporter = reporting(id, changed, (path) => raw(id, pr, path));
+        const built = await analyse(pr, files, reporter.read, reporter.parse, budget);
         if (!built.ok) return post({ type: "parser-failed", id });
         const { review, plan } = built.value;
         post({ type: "done", id, review: compact(review), plan });

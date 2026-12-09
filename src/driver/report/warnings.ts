@@ -20,8 +20,12 @@ export const cardLimit = (unpinned: Review["unpinned"]): Annotation | null => {
     return text ? warning("Card limit reached", `The board holds ${LIMITS.cards} cards: ${text}.`) : null;
 };
 
-export const notRead = (left: number): Annotation | null =>
-    left > 0 ? warning(`${plural(left, "file")} not read`, `PR Blackboard reads up to ${READ.code} code and ${READ.tests} test files, so some cards have no lines.`) : null;
+/** `short` of the `left` files went unread because the token had too few GitHub requests left this hour. */
+export const notRead = (left: number, short = 0): Annotation | null => {
+    if (left === 0) return null;
+    const why = short > 0 ? "Your token has too few GitHub requests left this hour to read them all" : `PR Blackboard reads up to ${count(READ.code)} code and ${count(READ.tests)} test files`;
+    return warning(`${plural(left, "file")} not read`, `${why}, so some cards have no lines.`);
+};
 
 export const tooLong = (paths: readonly string[]): Annotation | null => {
     if (paths.length === 0) return null;
@@ -62,4 +66,4 @@ export const quotaLow = (quota: Quota | null, now: number): Annotation | null =>
  * the PR found, then what reading its files did; what reading left out only when this session read it.
  */
 export const warningsOf = (review: Review, unread: Unread | undefined, quota: Quota | null, now: number): Annotation[] =>
-    [cardLimit(review.unpinned), quotaLow(quota, now), listCut(review), notRead(unread?.left ?? 0), tooLong(unread?.long ?? []), notFound(unread?.missing ?? []), noDiff(review)].filter(isNotNil);
+    [cardLimit(review.unpinned), quotaLow(quota, now), listCut(review), notRead(unread?.left ?? 0, unread?.short ?? 0), tooLong(unread?.long ?? []), notFound(unread?.missing ?? []), noDiff(review)].filter(isNotNil);

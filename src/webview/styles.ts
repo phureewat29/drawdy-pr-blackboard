@@ -328,8 +328,8 @@ code { font-family: var(--mono); font-size: 11.5px; padding: 0 3px; border-radiu
 .links .link:hover { text-decoration-color: currentColor; }
 #pr-body.none { font: italic 400 12px/18px var(--sans); color: var(--dd-text-secondary); }
 .tools { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-top: 1px solid var(--line); }
-.tbtn { height: 30px; padding: 0 10px; border: 0; border-radius: var(--dd-radius-md); background: transparent; font: 500 12px/16px var(--sans); color: var(--dd-text-secondary); }
-.tbtn:first-child { margin-left: -6px; }
+.tbtn { height: 30px; padding: 0 8px; border: 0; border-radius: var(--dd-radius-md); background: transparent; font: 500 12px/16px var(--sans); color: var(--dd-text-secondary); }
+.tbtn:first-child { margin-left: -4px; }
 .tbtn:hover { background: var(--hover); color: var(--dd-text-primary); }
 .tbtn.on { background: var(--shade); color: var(--dd-text-primary); }
 .pos { min-width: 44px; text-align: center; font: 500 12px/16px var(--sans); font-variant-numeric: tabular-nums; color: var(--dd-text-secondary); }

@@ -3,7 +3,7 @@ import { present } from "../../test/result.ts";
 import { loaded } from "../../test/suite.ts";
 import { getOrThrow } from "../core/maps.ts";
 import { honoFixture, reviewOf } from "../../test/fixture.ts";
-import { crowded, sixtyFunctions, syntheticPr, twoThreads } from "../../test/synthetic.ts";
+import { crowded, pastTheLimit, syntheticPr, twoThreads } from "../../test/synthetic.ts";
 import type { PrFile } from "../github/github.ts";
 import { stepsOf } from "./steps.ts";
 import { LIMITS } from "./limits.ts";
@@ -120,7 +120,7 @@ describe("buildReview on made-up PRs", () => {
         expect(docs.pins.map((p) => p.name)).toEqual(["The PR", "README.md", "package.json"]);
     });
 
-    it("holds at most 32 cards, the PR card included, threads first, and counts the rest on the PR card", async () => {
+    it("holds at most the card limit, the PR card included, threads first, and counts the rest on the PR card", async () => {
         const many = await reviewOf(crowded());
         expect(many.pins).toHaveLength(LIMITS.cards);
         expect(many.pins.filter((x) => x.lane === "flow" && x.kind === "change")).toHaveLength(18);
@@ -129,29 +129,29 @@ describe("buildReview on made-up PRs", () => {
         expect(many.links.every((l) => many.pins.some((p) => p.id === l.from) && many.pins.some((p) => p.id === l.to))).toBe(true);
     });
 
-    it("leaves 29 of sixty functions off a board, and a dropped file on top of them", async () => {
-        const review = await reviewOf(sixtyFunctions());
+    it("leaves the 29 functions past the limit off a board, and a dropped file on top of them", async () => {
+        const review = await reviewOf(pastTheLimit());
         expect(review.pins.length).toBeLessThanOrEqual(LIMITS.cards);
         expect(review.unpinned).toEqual({ functions: 29, files: 0 });
-        expect((await reviewOf(sixtyFunctions(true))).unpinned).toEqual({ functions: 29, files: 1 });
+        expect((await reviewOf(pastTheLimit(true))).unpinned).toEqual({ functions: 29, files: 1 });
     });
 
     it("keeps the cards nearest a thread's entry when the thread doesn't fit whole", async () => {
         const long = syntheticPr("feat: a long chain", [
-            { path: "src/chain.ts", functions: Array.from({ length: 40 }, (_, i) => ({ name: `link${i}`, calls: i < 39 ? [`link${i + 1}`] : [], change: "changed" as const })) },
+            { path: "src/chain.ts", functions: Array.from({ length: LIMITS.cards + 8 }, (_, i) => ({ name: `link${i}`, calls: i < LIMITS.cards + 7 ? [`link${i + 1}`] : [], change: "changed" as const })) },
         ]);
         const review = await reviewOf(long);
         expect(review.pins).toHaveLength(LIMITS.cards);
-        expect(review.pins.filter((p) => p.kind === "change").map((p) => p.name)).toEqual(Array.from({ length: 31 }, (_, i) => `link${i}()`));
+        expect(review.pins.filter((p) => p.kind === "change").map((p) => p.name)).toEqual(Array.from({ length: LIMITS.cards - 1 }, (_, i) => `link${i}()`));
         expect(review.unpinned).toEqual({ functions: 9, files: 0 });
     });
 
     it("keeps cards that share strings when a thread has more entries than the board has room", async () => {
-        const star = syntheticPr("feat: forty callers of one helper", [
+        const star = syntheticPr("feat: more callers of one helper than the board holds", [
             {
                 path: "src/star.ts",
                 functions: [
-                    ...Array.from({ length: 40 }, (_, i) => ({ name: `caller${i}`, calls: ["hub"], change: "changed" as const })),
+                    ...Array.from({ length: LIMITS.cards + 8 }, (_, i) => ({ name: `caller${i}`, calls: ["hub"], change: "changed" as const })),
                     { name: "hub", calls: ["leaf"], change: "changed" as const },
                     { name: "leaf", change: "changed" as const },
                 ],
@@ -160,7 +160,7 @@ describe("buildReview on made-up PRs", () => {
         const review = await reviewOf(star);
         expect(review.pins).toHaveLength(LIMITS.cards);
         expect(review.pins.map((p) => p.name)).toEqual(expect.arrayContaining(["hub()", "leaf()"]));
-        expect(review.links).toHaveLength(30);
+        expect(review.links).toHaveLength(LIMITS.cards - 2);
     });
 });
 
@@ -247,7 +247,9 @@ describe("Python, Go and Rust", () => {
     });
 
     it("rank calls above type uses when the board overflows: a call chain keeps its place among types many functions use", async () => {
-        const types = Array.from({ length: 4 }, (_, k) => [`type T${k} struct{}`, ...Array.from({ length: 9 }, (_, i) => `func use${k}x${i}(t T${k}) {}`)]).flat();
+        // Four types, each used by enough functions that they and the chain overflow the board.
+        const users = Math.ceil(LIMITS.cards / 4) + 2;
+        const types = Array.from({ length: 4 }, (_, k) => [`type T${k} struct{}`, ...Array.from({ length: users }, (_, i) => `func use${k}x${i}(t T${k}) {}`)]).flat();
         const chain = Array.from({ length: 8 }, (_, i) => (i < 7 ? `func step${i}() { step${i + 1}() }` : `func step${i}() {}`));
         const text = ["package big", "", ...types, ...chain, ""].join("\n");
         const { pr } = honoFixture();

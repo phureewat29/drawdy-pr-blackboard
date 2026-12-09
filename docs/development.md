@@ -150,6 +150,7 @@ works around it, and the host change that would lift it.
 
 | Limit | So PR Blackboard | Lifted by |
 |---|---|---|
+| Drawdy keeps every component's iframe loaded, on screen or not, and Chrome stopped drawing card frames between 200 and 250 on one page (Chrome 158): past that, the process holding them crashes and the cards show grey, on every load | Pins at most 100 cards a board, so two full boards fit on one canvas | Loading only the components near the view |
 | A driver can't register an element type; a `component` (a DOM schema, which may hold an iframe) is saved, synced and follows pan and zoom | Draws cards as components | |
 | A component's iframe can't message its driver; clicks reach the driver as `scene:click` with canvas coordinates | Keeps cards inert, on a fixed row grid | Messages between a component's iframe and its driver: line clicks, folding and hover inside a card |
 | Drawdy tops every board iframe with a 28 px drag bar inside its frame, and gives it the pointer after Click to interact | Lifts each card's frame by the bar, which the card's box clips, and has the card post `drawdy:iframe-escape` when it gets focus; marks such cards `lifted`, and reads clicks on older cards 28 px lower | A schema flag for an iframe that never takes the pointer |
@@ -168,13 +169,17 @@ works around it, and the host change that would lift it.
 
 ## Limits
 
-- 32 cards per board, the PR card and context cards included (`LIMITS`).
-- Up to 40 changed code and 40 test files read per PR, each under 400,000
-  characters, and 300 more files for what linkers ask (`READ`).
+- 100 cards per board, the PR card and context cards included (`LIMITS`):
+  see the host limits above.
+- Up to 1,000 changed code and 1,000 test files read per PR, each under
+  400,000 characters, and 1,000 more files for what linkers ask (`READ`).
+- A private PR's reads take what the token has left this hour, less 20
+  requests: the changed files half of it, code first, and once the rest is
+  spent no imported file is taken. Lookups under way still finish.
 - GitHub lists 3,000 of a PR's files at most.
 - The bundle stays under 1.25 MB, built unminified as the marketplace
-  builds it, and a 32-card board's add payload under 512 KB
-  (`npm run check`).
+  builds it, and a full board's add payload under 8 MiB, where Drawdy takes
+  32 MiB in one message (`npm run check`).
 - The listing icon stays under 256 KB, Drawdy's limit.
 
 ## Publishing

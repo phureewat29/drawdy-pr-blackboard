@@ -9,8 +9,8 @@ import { ok, type Result } from "../core/result.ts";
 import { resolveAll, linkerOf } from "./linking.ts";
 import { readSources, type Parse, type ParserUnavailable, type Read } from "./sources.ts";
 
-export const analyse = async (pr: PrInfo, files: readonly PrFile[], read: Read, parse: Parse): Promise<Result<Built, ParserUnavailable>> => {
-    const sources = await readSources(files, read, parse);
+export const analyse = async (pr: PrInfo, files: readonly PrFile[], read: Read, parse: Parse, allowed = Infinity): Promise<Result<Built, ParserUnavailable>> => {
+    const sources = await readSources(files, read, parse, allowed);
     if (!sources.ok) return sources;
     const { texts, facts } = sources.value;
     const changed = new Set(files.filter((f) => f.status !== "removed").map((f) => f.path));

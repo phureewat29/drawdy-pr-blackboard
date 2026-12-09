@@ -49,5 +49,5 @@ export const createStore = (read: Read, parse: Parse) => {
         return eachInTurn(paths.entries(), async ([i, path]) => each(path, await asked[i]));
     };
 
-    return { once, found, asked: (path: string) => answers.has(path), texts, facts, take, inOrder };
+    return { once, found, asked: (path: string) => answers.has(path), requests: () => answers.size, texts, facts, take, inOrder };
 };

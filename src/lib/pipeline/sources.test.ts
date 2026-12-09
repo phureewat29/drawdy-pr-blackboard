@@ -213,9 +213,21 @@ describe("readSources, whichever order the reads settle in", () => {
         for (const [, arrange] of ORDERS) expect(await kept(files, repo, arrange)).toEqual(first);
     });
 
+    it("takes no more imported files once a private PR's requests are spent", async () => {
+        const repo = packages({ "app/run.py": range(20).map((i) => `from app import m${i}`).join("\n"), ...Object.fromEntries(range(20).map((i) => [`app/m${i}.py`, "def f():\n    pass\n"])) });
+        const taken = async (allowed: number) => {
+            const sources = await valueOf(readSources([changed("app/run.py")], async (path) => repo[path] ?? null, testParse, allowed));
+            return [...sources.texts.keys()].filter((p) => /\/m\d+\.py$/.test(p)).length;
+        };
+        expect(await taken(Infinity)).toBe(20);
+        expect(await taken(8)).toBeLessThan(8);
+    });
+
     it("reads the same files up to the import limit, and keeps them in the same order", async () => {
-        const many = (dir: string) => Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`${dir}/m${i}.py`, `def f${i}():\n    pass\n`]));
-        const importsOf = (dir: string) => Array.from({ length: 120 }, (_, i) => `from ${dir.replaceAll("/", ".")} import m${i}`).join("\n");
+        // Three changed files import a fifth more modules than the limit reads.
+        const each = Math.ceil((READ.imports * 1.2) / 3);
+        const many = (dir: string) => Object.fromEntries(Array.from({ length: each }, (_, i) => [`${dir}/m${i}.py`, `def f${i}():\n    pass\n`]));
+        const importsOf = (dir: string) => Array.from({ length: each }, (_, i) => `from ${dir.replaceAll("/", ".")} import m${i}`).join("\n");
         const repo = packages({
             "app/api/run.py": importsOf("app/api"),
             "jobs/nightly/task.py": importsOf("jobs/nightly"),
@@ -226,11 +238,10 @@ describe("readSources, whichever order the reads settle in", () => {
         });
         const files = [changed("app/api/run.py"), changed("jobs/nightly/task.py"), changed("lib/core/deep/z.py")];
         const first = await kept(files, repo, asAsked);
-        // 360 modules are imported: the limit leaves some unread.
-        expect(first.texts.filter((p) => /\/m\d+\.py$/.test(p)).length).toBeLessThan(360);
+        expect(first.texts.filter((p) => /\/m\d+\.py$/.test(p)).length).toBeLessThan(each * 3);
         for (const [, arrange] of ORDERS) expect(await kept(files, repo, arrange)).toEqual(first);
-        // Six runs of 300 reads each.
-    }, 30_000);
+        // Six runs of READ.imports reads each.
+    }, 120_000);
 });
 
 describe("the files read", () => {
@@ -247,6 +258,16 @@ describe("the files read", () => {
         expect([read.length, left]).toEqual([1 + READ.tests, 4]);
     });
 
+    it("for a private PR, fit the requests its token has left: code first, then tests, counting what that leaves", () => {
+        const code = Array.from({ length: 6 }, (_, i) => changed(`src/c${i}.ts`, 10 + i));
+        const tests = Array.from({ length: 4 }, (_, i) => changed(`src/c${i}.test.ts`));
+        // Half the requests go to the changed files, the rest to what they import.
+        expect(changedSources([...code, ...tests], 16)).toMatchObject({ left: 2, short: 2 });
+        expect(changedSources([...code, ...tests], 16).read.filter((f) => f.path.endsWith(".test.ts"))).toHaveLength(2);
+        expect(changedSources([...code, ...tests], 8).read.map((f) => f.path)).toEqual(["src/c2.ts", "src/c3.ts", "src/c4.ts", "src/c5.ts"]);
+        expect(changedSources([...code, ...tests])).toMatchObject({ left: 0, short: 0 });
+    });
+
     it("leave out a Rust test in a file of its own: its names reach no other file", () => {
         expect(changedSources([changed("src/lib.rs"), changed("tests/parse.rs"), changed("pkg/a_test.go")]).read.map((f) => f.path)).toEqual(["src/lib.rs", "pkg/a_test.go"]);
     });
@@ -259,19 +280,21 @@ describe("the files read", () => {
     });
 
     it("on a big PR, are the largest changes in its main languages, spread across top-level directories, tooling folders aside", () => {
+        // Each directory holds three quarters of the limit.
+        const each = (READ.code * 3) / 4;
         const files = [
-            ...Array.from({ length: 30 }, (_, i) => changed(`src/core/f${i}.rs`, 100 + i)),
-            ...Array.from({ length: 30 }, (_, i) => changed(`packages/js/f${i}.rs`, 50 + i)),
-            ...Array.from({ length: 30 }, (_, i) => changed(`.claude/workflows/w${i}.workflow.js`, 500)),
+            ...Array.from({ length: each }, (_, i) => changed(`src/core/f${i}.rs`, 2000 + i)),
+            ...Array.from({ length: each }, (_, i) => changed(`packages/js/f${i}.rs`, 50 + i)),
+            ...Array.from({ length: each }, (_, i) => changed(`.claude/workflows/w${i}.workflow.js`, 500)),
             changed("scripts/tiny.ts", 1),
         ];
         const { read: picked, left } = changedSources(files);
-        expect(picked).toHaveLength(40);
+        expect(picked).toHaveLength(READ.code);
         // A file in a minor language isn't read either: it counts as left.
-        expect(left).toBe(21);
+        expect(left).toBe(each * 2 - READ.code + 1);
         expect(picked.every((f) => f.path.endsWith(".rs"))).toBe(true);
-        expect(picked.filter((f) => f.path.startsWith("src/"))).toHaveLength(20);
-        expect(picked.some((f) => f.path === "src/core/f29.rs")).toBe(true);
+        expect(picked.filter((f) => f.path.startsWith("src/"))).toHaveLength(READ.code / 2);
+        expect(picked.some((f) => f.path === `src/core/f${each - 1}.rs`)).toBe(true);
         expect(changedSources(files.slice(0, 3)).read).toEqual(files.slice(0, 3));
     });
 });

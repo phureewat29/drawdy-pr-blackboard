@@ -18,8 +18,8 @@ export type Download = "active" | "done" | "failed";
 export type Progress = {
     /** `count` is how far it has got of how many (`[8, 23]`). */
     step: (step: StageKey, state: "active" | "done", words?: { label?: string; note?: string; count?: [number, number] }) => void;
-    /** The changed files read whole, in reading order, and how many more the read limits leave out. */
-    chosen: (paths: readonly string[], left: number) => void;
+    /** The changed files read whole, in reading order, how many more the read limits leave out, and how many of those for want of GitHub requests. */
+    chosen: (paths: readonly string[], left: number, short?: number) => void;
     /** Each changed file in reading order. */
     read: (path: string, state: ReadOutcome) => void;
     /** How many files have been read to follow imports. */
@@ -32,8 +32,8 @@ export type Progress = {
 /** Progress nobody shows: a teammate's View file that builds the review. */
 export const quiet: Progress = { step: noop, chosen: noop, read: noop, followed: noop, parser: noop, pr: noop };
 
-/** What reading left out: `left` is how many changed files the read limits left unread. */
-export type Unread = { left: number; long: string[]; missing: string[] };
+/** What reading left out: `left` is how many changed files the read limits left unread, `short` how many of them for want of GitHub requests. */
+export type Unread = { left: number; short: number; long: string[]; missing: string[] };
 
 export type Job = Progress & {
     /** The step ends with a warning. */
@@ -102,13 +102,14 @@ const WARNING_ORDER: StageKey[] = ["pin", "pr", "files", "parser", "link"];
 
 type Warned = { step: StageKey; note: Annotation };
 
-/** `left` is how many changed files the read limits leave unread. */
+/** `left` is how many changed files the read limits leave unread, `short` how many of them for want of GitHub requests. */
 export type JobState = {
     steps: readonly Step[];
     warnings: readonly Warned[];
     failure: Annotation | null;
     files: readonly string[];
     left: number;
+    short: number;
     outcomes: Map<string, ReadOutcome>;
     followed: number;
     languages: Map<string, Download>;
@@ -128,6 +129,7 @@ const startState = (): JobState => ({
     failure: null,
     files: [],
     left: 0,
+    short: 0,
     outcomes: new Map(),
     followed: 0,
     languages: new Map(),
@@ -163,7 +165,7 @@ export const afterStep = (job: Pick<JobState, "steps" | "warnings">, key: StageK
 /** Once every chosen file is read, what reading left out warns on the files step, and finding the lines starts. Until then, nothing changes. */
 export const afterReads = (job: JobState, at: number): Pick<JobState, "steps" | "warnings"> => {
     if (job.outcomes.size < job.files.length) return { steps: job.steps, warnings: job.warnings };
-    const found = [notRead(job.left), tooLong(filesWith(job, "long")), notFound(filesWith(job, "missing"))].flatMap((note): Warned[] => (note ? [{ step: "files", note }] : []));
+    const found = [notRead(job.left, job.short), tooLong(filesWith(job, "long")), notFound(filesWith(job, "missing"))].flatMap((note): Warned[] => (note ? [{ step: "files", note }] : []));
     const warnings = [...job.warnings, ...found];
     return { warnings, ...afterStep({ steps: job.steps, warnings }, "link", "active", at) };
 };
@@ -201,9 +203,10 @@ export const createJob = (now: () => number = Date.now): Job => {
 
     return {
         step,
-        chosen: (paths, unread) => {
+        chosen: (paths, unread, short = 0) => {
             state.files = [...paths];
             state.left = unread;
+            state.short = short;
             if (paths.length > 0) return step("files", "active", { label: `Reading ${plural(paths.length, "changed file")}` });
             state.steps = state.steps.filter((s) => s.key !== "files");
             endFilesOnceRead();
@@ -235,6 +238,6 @@ export const createJob = (now: () => number = Date.now): Job => {
         warnings: () => sortBy(state.warnings, [(w) => WARNING_ORDER.indexOf(w.step)]).map((w) => w.note),
         failure: () => state.failure,
         current: () => (state.steps.find((s) => s.state === "active") ?? state.steps.findLast((s) => s.state !== "todo") ?? state.steps[0]).label,
-        unread: () => ({ left: state.left, long: filesWith(state, "long"), missing: filesWith(state, "missing") }),
+        unread: () => ({ left: state.left, short: state.short, long: filesWith(state, "long"), missing: filesWith(state, "missing") }),
     };
 };

@@ -20,6 +20,7 @@ const known = (over: Partial<JobState> = {}): JobState => ({
     failure: null,
     files: [],
     left: 0,
+    short: 0,
     outcomes: new Map(),
     followed: 0,
     languages: new Map(),
@@ -91,7 +92,7 @@ describe("an open's loading steps", () => {
     it("ends the files step once every file is read, with a warning for each kind left out, and starts linking, which counts the files it reads", () => {
         const { job, tick } = clocked();
         job.step("pr", "done");
-        job.chosen(["src/a.ts", "src/b.ts", "src/c.ts"], 1517);
+        job.chosen(["src/a.ts", "src/b.ts", "src/c.ts"], 1517, 20);
         job.read("src/a.ts", "done");
         job.read("src/b.ts", "missing");
         tick(300);
@@ -99,7 +100,7 @@ describe("an open's loading steps", () => {
         job.followed(31);
         expect(lines(job)).toEqual(["done Reading the PR 0.1 s", "warning Reading 3 changed files 0.3 s", "active Finding the lines 31 files", "todo Pinning the cards"]);
         expect(job.warnings().map((a) => a.title)).toEqual(["1,517 files not read", "1 file too long to read", "1 file not found"]);
-        expect(job.unread()).toEqual({ left: 1517, long: ["src/c.ts"], missing: ["src/b.ts"] });
+        expect(job.unread()).toEqual({ left: 1517, short: 20, long: ["src/c.ts"], missing: ["src/b.ts"] });
     });
 
     it("goes straight to linking when no changed file is read whole, and drops the steps a stored review never runs", () => {

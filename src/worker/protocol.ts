@@ -8,7 +8,8 @@ import type { Review } from "../lib/board/review.ts";
 export type ParserFile = string;
 
 export type ToWorker =
-    | { type: "analyse"; id: number; pr: PrInfo; files: PrFile[] }
+    /** `reads` caps the requests a private PR's files may take, null for a public PR. */
+    | { type: "analyse"; id: number; pr: PrInfo; files: PrFile[]; reads: number | null }
     /** The bytes of a file asked for, checked; null when the driver couldn't have them. */
     | { type: "file"; ask: number; bytes: Uint8Array | null }
     /** The text of a file asked for, as `Github.raw` reads it: null when it can't be read; `failed` when the read threw. */
@@ -22,8 +23,8 @@ export type FromWorker =
     | { type: "file"; ask: number; name: ParserFile }
     /** A file at a commit for open `id`, which the driver reads from raw.githubusercontent.com, or with the reader's token from a private repository. */
     | { type: "raw"; id: number; ask: number; fullName: string; sha: string; path: string; private: boolean }
-    /** The changed files read whole, in reading order, and how many more the read limits leave unread. */
-    | { type: "chosen"; id: number; paths: string[]; left: number }
+    /** The changed files read whole, in reading order, how many more the read limits leave unread, and how many of those for want of requests. */
+    | { type: "chosen"; id: number; paths: string[]; left: number; short: number }
     /** A changed file read and parsed, too long to use, or not found at the head commit: in the order they are read. */
     | { type: "read"; id: number; path: string; state: ReadOutcome }
     /** How many other files have been read so far: configs, imports and package markers, which the links come from. */
